@@ -53,7 +53,7 @@
   }
 </script>
 
-<nav aria-label="Folders">
+<nav aria-label="Folders" data-hush="folder-tree">
   <div class="heading">
     <span>Folders</span>
     <button
@@ -81,7 +81,7 @@
 
   <ul>
     <li>
-      <div class="row" class:selected={selected === null}>
+      <div class="row" data-hush="folder-row" class:selected={selected === null}>
         <span class="twisty"></span>
         <button class="name" onclick={() => select(null)}>All notes</button>
         <span class="size">{formatSize(sizes.get("") ?? 0)}</span>
@@ -94,7 +94,7 @@
 {#snippet branch(nodes: Node[], depth: number)}
   {#each nodes as node (node.path)}
     <li>
-      <div class="row" class:selected={selected?.toLowerCase() === node.path.toLowerCase()} style:padding-left="{depth * 16}px">
+      <div class="row" data-hush="folder-row" class:selected={selected?.toLowerCase() === node.path.toLowerCase()} style:padding-left="{depth * 16}px">
         {#if node.children.length > 0}
           <button
             class="twisty"
@@ -134,7 +134,7 @@
     align-items: center;
     justify-content: space-between;
     padding-left: 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -151,8 +151,8 @@
     display: flex;
     align-items: center;
     height: 30px;
-    border-radius: 6px;
-    font-size: 13.5px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-row);
   }
 
   .row:hover {
@@ -198,7 +198,7 @@
   .size {
     flex: none;
     padding-right: 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

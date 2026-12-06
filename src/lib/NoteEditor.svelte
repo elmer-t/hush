@@ -305,8 +305,8 @@
   }
 </script>
 
-<section class="note" onkeydowncapture={findKeys}>
-  <header>
+<section class="note" data-hush="note" onkeydowncapture={findKeys}>
+  <header data-hush="note-header">
     <div class="toolbar">
       <label class="folder">
         <Icon name="folder" size={14} />
@@ -324,7 +324,7 @@
         {#if status === "saved"}<Icon name="check" size={14} strokeWidth={2} />{/if}
         {statusText}
       </span>
-      <div class="segmented" role="group" aria-label="Editor view">
+      <div data-hush="tabs" class="segmented" role="group" aria-label="Editor view">
         <button aria-pressed={!live} title="Edit the Markdown source ({toggleKey})" onclick={() => setMode("source")}>
           <Icon name="code" size={14} />
           Source
@@ -425,7 +425,7 @@
     gap: 6px;
     height: 28px;
     padding: 0 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--panel);
     color: var(--muted);
   }
@@ -439,7 +439,7 @@
     background: transparent;
     color: var(--text-2);
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .folder:focus-within {
@@ -454,7 +454,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -476,7 +476,7 @@
     min-width: 180px;
     padding: 6px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--raised);
     box-shadow: var(--shadow);
   }
@@ -484,7 +484,7 @@
   .popover button {
     justify-content: flex-start;
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .popover button.danger {
@@ -497,7 +497,7 @@
     border: none;
     outline: none;
     background: transparent;
-    font-size: 26px;
+    font-size: var(--fs-4xl);
     font-weight: 600;
     letter-spacing: -0.01em;
   }

@@ -4,11 +4,12 @@
 //
 // This module is the one source of truth for "is it dark". It sets `data-theme` on <html>
 // to the resolved scheme, which `app.css` keys the dark tokens on, and tells listeners
-// (diagrams, the graph) when the resolved scheme changes, whether by a manual switch or
-// by the OS while System is chosen. Code that needs the scheme asks here, not `matchMedia`:
+// (diagrams, the graph) when the theme changes: the resolved scheme, whether by a manual
+// switch or by the OS while System is chosen, or the tokens alone (`themeChanged`, #254). Code that needs the scheme asks here, not `matchMedia`:
 // the media query says what the OS wants, not what the user chose.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { hexText, tokenColor } from "$lib/color";
 import { KEYS, loadStored, oneOf, saveStored } from "$lib/layout";
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -39,12 +40,27 @@ export const currentScheme = (): Scheme => scheme ?? resolveScheme(preference, o
 export const themePreference = () => preference;
 
 /**
- * Calls `listener` with the new scheme each time it changes, after `data-theme` is set,
- * so CSS tokens read in the listener are already the new ones. Returns the unsubscribe.
+ * Calls `listener` with the scheme each time the theme changes: after `data-theme` is set
+ * on a scheme change, and after `themeChanged`. CSS tokens read in the listener are already
+ * the new ones. Returns the unsubscribe.
  */
-export function onSchemeChange(listener: (scheme: Scheme) => void): () => void {
+export function onThemeChange(listener: (scheme: Scheme) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+function announce(next: Scheme) {
+  mirrorTheme(next);
+  for (const listener of [...listeners]) listener(next);
+}
+
+/**
+ * The tokens changed while the scheme stayed the same (a stylesheet was added or removed,
+ * a token was set on <html>): code that copied token values (the graph, diagrams, the
+ * window's background) takes them again.
+ */
+export function themeChanged() {
+  announce(currentScheme());
 }
 
 function apply() {
@@ -52,17 +68,26 @@ function apply() {
   document.documentElement.dataset.theme = next;
   if (next === scheme) return;
   scheme = next;
-  mirrorScheme(next);
-  for (const listener of [...listeners]) listener(next);
+  announce(next);
+}
+
+/** The page's background (`--bg`) as `#rrggbb`; `null` where there is no document to ask. */
+function pageBackground(): string | null {
+  try {
+    return hexText(tokenColor("--bg"));
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Tells the app which scheme is showing. It gives the window that background and keeps
- * the scheme for the next start, when the window needs it before this page has loaded (#239).
+ * Tells the app which scheme and background are showing. It gives the window that
+ * background and keeps both for the next start, when the window needs them before this
+ * page has loaded (#239).
  */
-function mirrorScheme(next: Scheme) {
+function mirrorTheme(next: Scheme) {
   if (!isTauri()) return;
-  invoke("set_window_scheme", { dark: next === "dark" }).catch(() => {});
+  invoke("set_window_scheme", { dark: next === "dark", background: pageBackground() }).catch(() => {});
 }
 
 /** Has the native window (title bar, native dialogs) follow the choice; `null` follows the OS. */

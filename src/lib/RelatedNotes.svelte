@@ -202,13 +202,13 @@
   }
 
   .title {
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text);
   }
 
   .folder {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
 
@@ -224,7 +224,7 @@
     display: inline-block;
     width: 36px;
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--radius-2xs);
     background: var(--border);
     overflow: hidden;
   }
@@ -237,16 +237,16 @@
 
   .num {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
 
   .chip {
     padding: 0 4px;
     border: 1px solid var(--border);
-    border-radius: 3px;
+    border-radius: var(--radius-xs);
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     line-height: 15px;
     color: var(--text-2);
   }
@@ -263,7 +263,7 @@
     margin: 2px 0 6px;
     padding: 6px 8px;
     border-left: 2px solid var(--border-strong);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .why dt {

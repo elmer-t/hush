@@ -206,7 +206,7 @@
   {/if}
 {/snippet}
 
-<div class="import">
+<div class="import" data-hush="import">
   {#if page === "rules"}
     <div class="intro">
       <button class="link back" onclick={showImport}>
@@ -435,14 +435,14 @@
 
   h1 {
     margin: 0;
-    font-size: 26px;
+    font-size: var(--fs-4xl);
     font-weight: 600;
     letter-spacing: -0.01em;
   }
 
   h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
 
@@ -500,7 +500,7 @@
   }
 
   .field > label {
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 500;
     color: var(--text);
   }
@@ -508,8 +508,8 @@
   .field input {
     min-height: 36px;
     padding: 0 10px;
-    border-radius: 8px;
-    font-size: 13px;
+    border-radius: var(--radius-lg);
+    font-size: var(--fs-md);
   }
 
   .row {
@@ -528,7 +528,7 @@
   }
 
   .hint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -555,7 +555,7 @@
     gap: 8px;
     padding: 6px 0;
     border-top: 1px solid var(--border);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .rule :global(svg) {
@@ -573,7 +573,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -583,7 +583,7 @@
   }
 
   .rule-note {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -611,7 +611,7 @@
     gap: 10px;
     padding: 16px 20px;
     border-bottom: 1px solid var(--border);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .badge {
@@ -620,10 +620,10 @@
     gap: 6px;
     height: 24px;
     padding: 0 8px;
-    border-radius: 999px;
+    border-radius: var(--radius-full);
     background: var(--accent-soft);
     color: var(--accent-soft-text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
   }
 
@@ -647,12 +647,12 @@
   }
 
   .stat-label {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
   .stat-value {
-    font-size: 22px;
+    font-size: var(--fs-3xl);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
@@ -666,7 +666,7 @@
   }
 
   .stat-sub {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -687,7 +687,7 @@
     border-radius: 0;
     background: transparent;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .tabs button[aria-selected="true"] {
@@ -712,7 +712,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
 
   .sample-head :global(svg) {
@@ -724,7 +724,7 @@
   }
 
   .sample-head .muted {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .accent {
@@ -748,7 +748,7 @@
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     overflow: hidden;
   }
 
@@ -756,7 +756,7 @@
     padding: 6px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -776,7 +776,7 @@
     padding: 12px;
     background: var(--code);
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     line-height: 1.7;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -792,9 +792,9 @@
     list-style: none;
     max-height: 40vh;
     overflow-y: auto;
-    font-size: 13px;
+    font-size: var(--fs-md);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .messages li {
@@ -809,7 +809,7 @@
 
   .file {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -825,7 +825,7 @@
 
   .foot-text {
     flex: 1 1 260px;
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text-2);
   }
 

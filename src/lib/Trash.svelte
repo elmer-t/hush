@@ -153,7 +153,7 @@
   }
 </script>
 
-<div class="trash">
+<div class="trash" data-hush="trash">
   <header>
     <div class="intro">
       <h1>Trash</h1>
@@ -236,7 +236,7 @@
   </div>
 </div>
 
-<dialog bind:this={dialog} aria-labelledby="trash-confirm-title" oncancel={() => (confirming = null)}>
+<dialog data-hush="dialog" bind:this={dialog} aria-labelledby="trash-confirm-title" oncancel={() => (confirming = null)}>
   {#if confirming}
     <h2 id="trash-confirm-title">{confirming.title}</h2>
     <p>{confirming.text}</p>
@@ -272,7 +272,7 @@
 
   h1 {
     margin: 0;
-    font-size: 26px;
+    font-size: var(--fs-4xl);
     font-weight: 600;
     letter-spacing: -0.01em;
   }
@@ -305,13 +305,13 @@
     width: 100%;
     min-width: 640px;
     border-collapse: collapse;
-    font-size: 13.5px;
+    font-size: var(--fs-row);
   }
 
   th {
     padding: 10px 12px;
     border-bottom: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--muted);
     text-align: left;
@@ -334,7 +334,7 @@
 
   .title .count {
     margin-left: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 400;
   }
 
@@ -344,7 +344,7 @@
 
   .folder {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -367,7 +367,7 @@
     max-width: 420px;
     padding: 24px;
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: var(--radius-2xl);
     background: var(--raised);
     color: var(--text);
     box-shadow: var(--shadow);
@@ -379,7 +379,7 @@
 
   dialog h2 {
     margin: 0 0 12px;
-    font-size: 17px;
+    font-size: var(--fs-xl);
     font-weight: 600;
   }
 

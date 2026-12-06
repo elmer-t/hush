@@ -117,7 +117,7 @@
     min-height: 0;
     padding: 0;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: transparent;
     color: var(--muted);
   }

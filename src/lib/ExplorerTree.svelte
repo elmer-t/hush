@@ -399,7 +399,7 @@
   const isSelectedFolder = (path: string) => selectedFolder !== null && key(selectedFolder) === key(path);
 </script>
 
-<div class="explorer">
+<div class="explorer" data-hush="folder-tree">
   <div class="heading">
     <span class="label">Folders</span>
     {#if selectedFolder}
@@ -460,6 +460,7 @@
         {@const row = item.row}
         {#if row.kind === "folder"}
           <div
+            data-hush="folder-row"
             class="row folder"
             class:selected={isSelectedFolder(row.path)}
             class:drop-target={dropKey === key(row.path)}
@@ -487,6 +488,7 @@
           </div>
         {:else if row.kind === "note"}
           <div
+            data-hush="note-row"
             class="row note"
             class:selected={row.note.id === selectedNote?.id}
             class:picked={picked.has(row.note.id)}
@@ -556,7 +558,7 @@
   }
 
   .label {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -568,7 +570,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
 
   .spacer {
@@ -605,8 +607,8 @@
     gap: 6px;
     height: 30px;
     padding-right: 8px;
-    border-radius: 6px;
-    font-size: 13.5px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-row);
     cursor: default;
     user-select: none;
   }
@@ -629,7 +631,7 @@
 
   .row.drop-target,
   .rows.drop-target {
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     box-shadow: inset 0 0 0 2px var(--accent);
   }
 
@@ -658,7 +660,7 @@
 
   .rating {
     flex: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
   }
@@ -667,7 +669,7 @@
      It never shrinks: the name truncates first. */
   .size {
     flex: none;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

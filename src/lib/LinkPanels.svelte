@@ -151,14 +151,14 @@
   }
 
   .title {
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text);
   }
 
   .folder,
   .flag {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
 
@@ -172,7 +172,7 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 

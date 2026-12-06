@@ -83,6 +83,7 @@
 
 <div
   class="context-menu"
+  data-hush="context-menu"
   role="menu"
   tabindex="-1"
   aria-label={label}
@@ -110,7 +111,7 @@
     min-width: 180px;
     padding: 6px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--raised);
     box-shadow: var(--shadow);
   }
@@ -118,7 +119,7 @@
   button {
     justify-content: flex-start;
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   button.danger {

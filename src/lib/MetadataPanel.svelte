@@ -131,7 +131,7 @@
   }
 </script>
 
-<aside aria-label="Details">
+<aside aria-label="Details" data-hush="details-section">
   <div class="head">
     <h2>Details</h2>
     <span class="muted">writes frontmatter</span>
@@ -152,7 +152,7 @@
     </div>
     <div class="read">
       <span title="Kept in the vault, not in the note's frontmatter">Read status</span>
-      <div class="segmented" role="group" aria-label="Read status">
+      <div data-hush="tabs" class="segmented" role="group" aria-label="Read status">
         {#each READ_STATUSES as s (s.value)}
           <button aria-pressed={readStatus === s.value} onclick={() => void setReadStatus(s.value)}>{s.label}</button>
         {/each}
@@ -255,12 +255,12 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   h2 {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
 
@@ -280,7 +280,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -288,13 +288,13 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
   .date span {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -305,7 +305,7 @@
   }
 
   .label {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -314,7 +314,7 @@
     align-items: center;
     gap: 6px;
     min-height: 30px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .key {
@@ -322,7 +322,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -340,11 +340,11 @@
 
   .add-attribute input {
     min-height: 30px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .add-attribute .mono {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .suggestions {
@@ -361,7 +361,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .suggested {

@@ -3,7 +3,7 @@ import { Facet, StateEffect, StateField, type EditorState, type Extension, type 
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import { frontmatterRange } from "$lib/liveDecorations";
 import { diagram, readTheme } from "$lib/mermaid";
-import { onSchemeChange } from "$lib/theme";
+import { onThemeChange } from "$lib/theme";
 
 /**
  * Mermaid diagrams in the Live editor (#136). A ```mermaid fence is shown as its rendered
@@ -197,12 +197,12 @@ export const mermaidField = StateField.define<MermaidState>({
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
 
-/** Tells the field when the colour scheme changes (the OS's or the user's). */
+/** Tells the field when the theme changes: the scheme (the OS's or the user's) or the tokens. */
 const schemeWatcher = ViewPlugin.fromClass(
   class {
     stop: () => void;
     constructor(readonly view: EditorView) {
-      this.stop = onSchemeChange(this.onChange);
+      this.stop = onThemeChange(this.onChange);
     }
     onChange = () => {
       const theme = this.view.state.facet(themeReader)();
@@ -221,7 +221,7 @@ const theme = EditorView.theme({
   ".cm-live-mermaid": {
     margin: "0 24px 16px",
     fontFamily: "var(--sans)",
-    fontSize: "14px",
+    fontSize: "var(--fs-base)",
     lineHeight: "1.5",
     cursor: "pointer",
     overflowX: "auto",
@@ -234,13 +234,13 @@ const theme = EditorView.theme({
     margin: "0",
     color: "var(--muted)",
     fontFamily: "var(--mono)",
-    fontSize: "13px",
+    fontSize: "var(--fs-md)",
     whiteSpace: "pre-wrap",
   },
   ".cm-live-mermaid .mermaid-error": {
     padding: "10px 14px",
     border: "1px solid var(--danger)",
-    borderRadius: "8px",
+    borderRadius: "var(--radius-lg)",
     background: "var(--danger-soft)",
     cursor: "text",
   },
@@ -248,7 +248,7 @@ const theme = EditorView.theme({
   ".cm-live-mermaid .mermaid-error p": {
     margin: "4px 0 8px",
     fontFamily: "var(--mono)",
-    fontSize: "12px",
+    fontSize: "var(--fs-sm)",
     whiteSpace: "pre-wrap",
   },
   ".cm-live-mermaid .mermaid-error pre": {
@@ -256,9 +256,9 @@ const theme = EditorView.theme({
     margin: "0",
     overflow: "auto",
     fontFamily: "var(--mono)",
-    fontSize: "12px",
+    fontSize: "var(--fs-sm)",
   },
-  ".cm-line.cm-live-mermaid-source": { fontFamily: "var(--mono)", fontSize: "14px", lineHeight: "1.6" },
+  ".cm-line.cm-live-mermaid-source": { fontFamily: "var(--mono)", fontSize: "var(--fs-base)", lineHeight: "1.6" },
 });
 
 /** Mermaid diagrams for the Live editor. `readKey` gives the current theme's key. */

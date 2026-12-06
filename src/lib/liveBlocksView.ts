@@ -254,7 +254,7 @@ const theme = EditorView.theme({
   ".cm-line.cm-live-fence": { lineHeight: "8px" },
   ".cm-live-codeblock .cm-live-syntax": { fontFamily: "var(--mono)" },
   ".cm-live-hr": { display: "inline-block", width: "100%", verticalAlign: "middle", borderTop: "1px solid var(--border)" },
-  ".cm-live-table": { padding: "4px 24px 12px", fontFamily: "var(--sans)", fontSize: "14px", lineHeight: "1.5", cursor: "text", overflowX: "auto" },
+  ".cm-live-table": { padding: "4px 24px 12px", fontFamily: "var(--sans)", fontSize: "var(--fs-base)", lineHeight: "1.5", cursor: "text", overflowX: "auto" },
   ".cm-live-table table": { borderCollapse: "collapse", margin: "0" },
   ".cm-live-table th, .cm-live-table td": { border: "1px solid var(--border)", padding: "6px 10px" },
   ".cm-live-table code": {
@@ -263,7 +263,7 @@ const theme = EditorView.theme({
     background: "var(--code)",
     border: "1px solid var(--border)",
     padding: "0.1em 0.3em",
-    borderRadius: "4px",
+    borderRadius: "var(--radius-sm)",
   },
   ".cm-live-table a": { color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: "3px" },
   ".cm-live-table img, .cm-live-image img, .cm-live-image-block img": { maxWidth: "100%" },

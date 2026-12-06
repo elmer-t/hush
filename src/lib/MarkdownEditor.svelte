@@ -273,7 +273,7 @@
   }
 </script>
 
-<div class="editor" class:with-scrollbar={scrollbarShown} bind:this={host}>
+<div class="editor" data-hush="editor" data-mode={mode} class:with-scrollbar={scrollbarShown} bind:this={host}>
   {#if scroller}<EditorScrollbar {scroller} onshown={(shown) => (scrollbarShown = shown)} />{/if}
 </div>
 <LinkBar bind:this={linkBar} />

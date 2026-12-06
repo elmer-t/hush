@@ -59,7 +59,7 @@
 <svelte:window onblur={hide} />
 
 {#if bar}
-  <div class="link-bar" class:right={bar.right} aria-hidden="true">
+  <div class="link-bar" data-hush="link-bar" class:right={bar.right} aria-hidden="true">
     {#if bar.target.warning}<span class="warning">⚠ {bar.target.warning}</span>{/if}
     <span class="url">{#each bar.target.parts as part}<span class:muted={part.muted}>{part.text}</span>{/each}</span>
   </div>
@@ -76,14 +76,14 @@
     max-width: 50vw;
     padding: 3px 8px;
     font-family: var(--sans);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 18px;
     color: var(--text);
     background: var(--surface);
     border: 1px solid var(--border);
     border-left: none;
     border-bottom: none;
-    border-top-right-radius: 4px;
+    border-top-right-radius: var(--radius-sm);
     box-shadow: var(--shadow);
     white-space: nowrap;
     pointer-events: none;
@@ -95,7 +95,7 @@
     border-left: 1px solid var(--border);
     border-right: none;
     border-top-right-radius: 0;
-    border-top-left-radius: 4px;
+    border-top-left-radius: var(--radius-sm);
   }
 
   .link-bar .url {

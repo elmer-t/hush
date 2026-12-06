@@ -109,7 +109,7 @@ describe("applying the theme", () => {
     const theme = await freshTheme();
     theme.initTheme();
     const seen: string[] = [];
-    theme.onSchemeChange((s) => seen.push(s));
+    theme.onThemeChange((s) => seen.push(s));
     expect(win.root.dataset.theme).toBe("light");
     win.setDark(true);
     expect(win.root.dataset.theme).toBe("dark");
@@ -123,7 +123,7 @@ describe("applying the theme", () => {
     theme.initTheme();
     theme.setThemePreference("light");
     const seen: string[] = [];
-    theme.onSchemeChange((s) => seen.push(s));
+    theme.onThemeChange((s) => seen.push(s));
     win.setDark(true);
     expect(win.root.dataset.theme).toBe("light");
     expect(seen).toEqual([]);
@@ -134,7 +134,7 @@ describe("applying the theme", () => {
     const theme = await freshTheme();
     theme.initTheme();
     const seen: string[] = [];
-    const stop = theme.onSchemeChange((s) => seen.push(s));
+    const stop = theme.onThemeChange((s) => seen.push(s));
     theme.setThemePreference("dark"); // already dark via the OS
     theme.setThemePreference("light");
     expect(win.root.dataset.theme).toBe("light");
@@ -144,6 +144,24 @@ describe("applying the theme", () => {
     stop();
     theme.setThemePreference("light");
     expect(seen).toEqual(["light", "dark"]);
+  });
+});
+
+describe("themeChanged (#254)", () => {
+  beforeEach(() => fakeStorage());
+
+  it("tells listeners the scheme again although it has not changed", async () => {
+    fakeWindow(true);
+    const theme = await freshTheme();
+    theme.initTheme();
+    const seen: string[] = [];
+    const stop = theme.onThemeChange((s) => seen.push(s));
+    theme.themeChanged();
+    theme.themeChanged();
+    expect(seen).toEqual(["dark", "dark"]);
+    stop();
+    theme.themeChanged();
+    expect(seen.length).toBe(2);
   });
 });
 
@@ -168,13 +186,33 @@ describe("telling the app the scheme (#239)", () => {
     const win = fakeWindow(false);
     const { theme, sent } = await inTauri();
     theme.initTheme();
-    expect(sent()).toEqual([{ dark: true }]);
+    const dark = { dark: true, background: null };
+    const light = { dark: false, background: null };
+    expect(sent()).toEqual([dark]);
     theme.setThemePreference("dark");
-    expect(sent()).toEqual([{ dark: true }]);
+    expect(sent()).toEqual([dark]);
     theme.setThemePreference("system");
-    expect(sent()).toEqual([{ dark: true }, { dark: false }]);
+    expect(sent()).toEqual([dark, light]);
     win.setDark(true);
-    expect(sent()).toEqual([{ dark: true }, { dark: false }, { dark: true }]);
+    expect(sent()).toEqual([dark, light, dark]);
+  });
+
+  it("reports the page's background, whatever colour format the token is in (#254)", async () => {
+    fakeStorage();
+    fakeWindow(false);
+    const { theme, sent } = await inTauri();
+    const probe = { style: { color: "" }, isConnected: true, hidden: false };
+    Object.assign(document, { createElement: () => probe });
+    Object.assign(document.documentElement, { append: () => {} });
+    let bg = "#f6f6f3";
+    vi.stubGlobal("getComputedStyle", (el: unknown) =>
+      el === probe ? { color: bg === "#f6f6f3" ? "rgb(246, 246, 243)" : "rgb(1, 2, 3)" } : { getPropertyValue: () => bg },
+    );
+    theme.initTheme();
+    expect(sent()).toEqual([{ dark: false, background: "#f6f6f3" }]);
+    bg = "rgb(1 2 3)";
+    theme.themeChanged();
+    expect(sent().at(-1)).toEqual({ dark: false, background: "#010203" });
   });
 
   it("sends nothing outside the app", async () => {
