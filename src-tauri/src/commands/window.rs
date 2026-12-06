@@ -1,7 +1,8 @@
 //! Showing the main window on start (#239).
 //!
-//! The window is built here in code, not from `app.windows` in `tauri.conf.json`, so its
-//! pages can get the Content-Security-Policy of the moment (safe mode, #255).
+//! The window is built here in code, not from `app.windows` in `tauri.conf.json`. That
+//! began with a per-page policy for safe mode (#255), which is gone (#262); the policy is
+//! the one in `tauri.conf.json`.
 //!
 //! The window is created hidden, so the
 //! window-state plugin restores its size and position before anyone sees it. The
@@ -17,8 +18,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::window::Color;
-use std::path::PathBuf;
-
 use tauri::{App, AppHandle, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use super::Result;
@@ -35,18 +34,16 @@ const BG_DARK: (u8, u8, u8) = (0x11, 0x13, 0x12);
 
 pub const MAIN_WINDOW: &str = "main";
 
-/// Builds the main window: hidden until the page has rendered (#239), no native file
-/// drop (the page handles drags itself), and with safe mode's policy applied to each
-/// page it loads. `config_path` is read on every page load; `safe_mode_forced` is
-/// [`Config::safe_mode_forced`] and keeps the strict policy whatever the file says.
-pub fn build(app: &App, config_path: PathBuf, safe_mode_forced: bool) -> tauri::Result<WebviewWindow> {
+/// Builds the main window: hidden until the page has rendered (#239) and no native file
+/// drop (the page handles drags itself). Its pages get the policy of `tauri.conf.json`
+/// as it is, whatever safe mode says (#262).
+pub fn build(app: &App) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::default())
         .title("Hush")
         .visible(false)
         .disable_drag_drop_handler()
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
-        .on_web_resource_request(move |_request, response| crate::safe_mode::apply_policy(&config_path, safe_mode_forced, response))
         .build()
 }
 

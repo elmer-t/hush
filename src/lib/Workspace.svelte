@@ -53,7 +53,7 @@
     type NavEntry,
   } from "$lib/navHistory";
   import { flushGraphSettings, persistGraphSettings, restoreGraphScope } from "$lib/graph/settings.svelte";
-  import { returnsToSecurity, SECURITY_SECTION } from "$lib/safeMode";
+  import { onSafeModeChange, SECURITY_SECTION } from "$lib/safeMode";
   import RelatedNotes from "$lib/RelatedNotes.svelte";
   import ContextMenu, { type MenuItem } from "$lib/ContextMenu.svelte";
   import ResizeHandle from "$lib/ResizeHandle.svelte";
@@ -283,7 +283,7 @@
     model.open = () => void openModelSettings();
     // Only a plain "no": anything else (a mocked backend in the browser checks) shows no marker.
     void api.safeMode().then((on) => (safeModeOff = on === false), () => {});
-    if (returnsToSecurity()) void openSecuritySettings();
+    const stopSafeMode = onSafeModeChange((on) => (safeModeOff = !on));
     void loadAutoLock();
     void loadTrashCount();
     // "Reopen notes where you left off" (#242); the vault already leaves the positions out when it is off.
@@ -294,6 +294,7 @@
       .catch(() => {});
     return () => {
       clearInterval(ticker);
+      stopSafeMode();
       void unlisten.then((stop) => stop());
     };
   });
@@ -410,12 +411,6 @@
     if (view !== "settings") await toggleView("settings");
     await tick();
     document.getElementById(SECURITY_SECTION)?.scrollIntoView({ block: "start" });
-  }
-
-  /** Before the page reloads for a switch of safe mode: nothing typed may be lost. */
-  async function saveBeforeReload() {
-    await editor?.flush();
-    await flushGraphSettings();
   }
 
   async function openModelSettings() {
@@ -989,7 +984,7 @@
       <div class="page" hidden={view !== "import"}><Import onimported={() => sidebar?.refresh("all")} /></div>
     {/if}
     {#if view === "settings"}
-      <div class="page"><Settings onreviewtag={reviewTag} oncompacting={compactingChanged} onvaulticon={(icon) => (vaultIcon = icon)} onsave={saveBeforeReload} /></div>
+      <div class="page"><Settings onreviewtag={reviewTag} oncompacting={compactingChanged} onvaulticon={(icon) => (vaultIcon = icon)} /></div>
     {:else if view === "graph"}
       <GraphView
         centre={summary ? { id: summary.id, folder: summary.folder } : null}

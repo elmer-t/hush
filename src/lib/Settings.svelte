@@ -30,12 +30,10 @@
     onreviewtag: (tag: string) => void;
     /** Called when compacting starts (true) and ends (false). */
     oncompacting?: (running: boolean) => void;
-    /** Stores pending edits; called before safe mode is switched, which reloads the page. */
-    onsave?: () => Promise<void>;
     /** Called when the vault's icon was changed, so the top bar follows at once. */
     onvaulticon?: (icon: VaultIcon | null) => void;
   };
-  let { onreviewtag, oncompacting, onvaulticon, onsave }: Props = $props();
+  let { onreviewtag, oncompacting, onvaulticon }: Props = $props();
 
   // Held here and in the top bar only, never in localStorage: it is vault data (#241).
   let vaultIcon = $state<VaultIcon | null>(null);
@@ -278,7 +276,7 @@
     safeModeBusy = true;
     try {
       // Turning it off asks in a native dialog; a "no" leaves it on.
-      safeMode = await switchSafeMode(input.checked, async () => void (await onsave?.()));
+      safeMode = await switchSafeMode(input.checked);
     } catch (err) {
       safeModeError = errorMessage(err);
     }
@@ -553,8 +551,8 @@
         </p>
         {#if safeMode === false}
           <p role="status">
-            Safe mode is off. Custom styles can go online, can send what is on screen to a server, and can hide or
-            imitate parts of Hush. If Hush becomes unusable, start it with <code>--safe-mode</code>.
+            Safe mode is off. Custom styles can hide or imitate parts of Hush and can make it unusable. They cannot
+            make Hush go online. If Hush becomes unusable, start it with <code>--safe-mode</code>.
           </p>
         {/if}
         {#if safeModeError}<p class="error" role="alert">{safeModeError}</p>{/if}
