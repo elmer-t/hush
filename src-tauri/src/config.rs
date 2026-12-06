@@ -45,6 +45,14 @@ pub struct AppConfig {
     /// means on. Per device: a vault must not be able to open this gate.
     #[serde(default)]
     pub safe_mode_off: bool,
+    /// The custom theme in use (#256): the name of a file in `themes/` beside this
+    /// config. A file name only, never a path. Per device, for the same reason.
+    #[serde(default)]
+    pub custom_theme: Option<String>,
+    /// Safe mode went on while `custom_theme` was chosen: the choice is kept, but the
+    /// theme is not applied again until the user has tried and kept it once more.
+    #[serde(default)]
+    pub custom_theme_paused: bool,
 }
 
 impl AppConfig {
@@ -112,6 +120,11 @@ impl Config {
     /// Whether [`Config::force_safe_mode`] was called in this run.
     pub fn safe_mode_forced(&self) -> bool {
         self.safe_mode_forced.load(Ordering::SeqCst)
+    }
+
+    /// Where the config file is.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// The config as it is on disk now, including changes by other instances.

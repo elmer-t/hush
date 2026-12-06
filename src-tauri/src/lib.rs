@@ -12,6 +12,7 @@ pub mod markdown;
 pub mod meaning;
 pub mod retag;
 pub mod safe_mode;
+pub mod themes;
 pub mod session;
 
 use std::time::Duration;
@@ -132,6 +133,11 @@ pub fn run() {
             commands::vault::change_passphrase,
             commands::safe_mode::safe_mode,
             commands::safe_mode::set_safe_mode,
+            commands::themes::theme_state,
+            commands::themes::read_theme,
+            commands::themes::keep_theme,
+            commands::themes::create_starter_theme,
+            commands::themes::open_themes_folder,
             commands::vault::memory_security,
             commands::vault::set_memory_security,
             commands::vault::vault_space,

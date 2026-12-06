@@ -156,7 +156,7 @@ fn config_json_holds_no_note_ids_or_titles() {
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
     // Vault paths and machine settings only.
-    assert_eq!(keys, ["index_all_cores", "index_gpu_off", "index_rates", "memory_security", "recent_vaults", "safe_mode_off", "window_bg", "window_dark"]);
+    assert_eq!(keys, ["custom_theme", "custom_theme_paused", "index_all_cores", "index_gpu_off", "index_rates", "memory_security", "recent_vaults", "safe_mode_off", "window_bg", "window_dark"]);
     assert!(json["window_bg"].is_null());
     assert!(json["memory_security"].is_boolean());
     assert!(json["index_gpu_off"].is_boolean());

@@ -27,6 +27,16 @@ impl AppConfig {
     pub fn safe_mode(&self) -> bool {
         !self.safe_mode_off
     }
+
+    /// Turns safe mode on or off. Going on pauses a chosen custom theme (#256): the
+    /// choice stays, but turning safe mode off again does not bring the theme back by
+    /// itself.
+    pub fn set_safe_mode(&mut self, on: bool) {
+        self.safe_mode_off = !on;
+        if on {
+            self.custom_theme_paused = self.custom_theme.is_some();
+        }
+    }
 }
 
 impl Config {
@@ -58,7 +68,7 @@ pub fn apply_start_argument<S: AsRef<str>>(config: &Config, args: impl IntoItera
     if !asked_at_start(args) || config.safe_mode() {
         return;
     }
-    if let Err(error) = config.update(|c| c.safe_mode_off = false) {
+    if let Err(error) = config.update(|c| c.set_safe_mode(true)) {
         eprintln!("hush: {START_ARGUMENT} could not be saved, safe mode is on for this run only: {error}");
         config.force_safe_mode();
     }
@@ -87,7 +97,7 @@ pub fn switch(config: &Config, on: bool, confirm: impl FnOnce() -> bool) -> std:
     if !on && !confirm() {
         return Ok(Switched::Declined);
     }
-    config.update(|c| c.safe_mode_off = !on)?;
+    config.update(|c| c.set_safe_mode(on))?;
     Ok(Switched::Changed)
 }
 
@@ -318,6 +328,36 @@ mod tests {
         // Turning it off is refused, without asking; the file still says "off".
         assert!(switch(&off, false, || panic!("must not ask")).is_err());
         assert!(off.get().safe_mode_off);
+    }
+
+    /// #256: safe mode going on, by the switch or by the start argument, keeps the chosen
+    /// theme but pauses it; going off again does not lift the pause.
+    #[test]
+    fn going_on_pauses_a_chosen_theme_and_going_off_does_not_bring_it_back() {
+        for by_argument in [false, true] {
+            let (_dir, config) = config();
+            config
+                .update(|c| {
+                    c.safe_mode_off = true;
+                    c.custom_theme = Some("night.css".into());
+                })
+                .unwrap();
+            if by_argument {
+                apply_start_argument(&config, ["hush", "--safe-mode"]);
+            } else {
+                assert_eq!(switch(&config, true, || unreachable!()).unwrap(), Switched::Changed);
+            }
+            let c = config.get();
+            assert!(c.safe_mode() && c.custom_theme_paused, "{c:?}");
+            assert_eq!(c.custom_theme.as_deref(), Some("night.css"));
+            assert_eq!(switch(&config, false, || true).unwrap(), Switched::Changed);
+            assert!(config.get().custom_theme_paused);
+        }
+        // Without a theme there is nothing to pause.
+        let (_dir, config) = config();
+        config.update(|c| c.safe_mode_off = true).unwrap();
+        switch(&config, true, || unreachable!()).unwrap();
+        assert!(!config.get().custom_theme_paused);
     }
 
     #[test]
