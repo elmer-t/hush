@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const setSafeMode = vi.fn<(on: boolean) => Promise<boolean>>();
-vi.mock("$lib/api", () => ({ api: { setSafeMode: (on: boolean) => setSafeMode(on) } }));
+const safeMode = vi.fn<() => Promise<boolean>>();
+vi.mock("$lib/api", () => ({ api: { safeMode: () => safeMode(), setSafeMode: (on: boolean) => setSafeMode(on) } }));
 
 import { returnsToSecurity, switchSafeMode } from "$lib/safeMode";
 
@@ -15,6 +16,8 @@ beforeEach(() => {
     removeItem: (k: string) => void stored.delete(k),
   });
   setSafeMode.mockReset();
+  // On before each switch, unless the test says otherwise.
+  safeMode.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -51,6 +54,12 @@ describe("switchSafeMode", () => {
   it("stays where it is when the user says no", async () => {
     setSafeMode.mockResolvedValue(true); // asked to turn off, still on
     expect(await switchSafeMode(false, async () => {})).toBe(true);
+    expect(returnsToSecurity()).toBe(false);
+  });
+
+  it("stays where it is when safe mode already was what was asked for", async () => {
+    setSafeMode.mockResolvedValue(true);
+    expect(await switchSafeMode(true, async () => {})).toBe(true);
     expect(returnsToSecurity()).toBe(false);
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isRemote, srcsetIsRemote, stripRemoteCss } from "$lib/remoteContent";
+import { holdsCss, isRemote, srcsetIsRemote, stripRemoteCss } from "$lib/remoteContent";
 
 describe("isRemote", () => {
   it.each([
@@ -77,8 +77,45 @@ describe("stripRemoteCss", () => {
     expect(cleaned).not.toContain("example.com");
   });
 
+  // What a pattern over the whole text misses (review of #255).
+  it.each([
+    ['a{content:"url(";background:url(https://example.com/x.png)}'],
+    ["a{content:'url(';background:url(https://example.com/x.png)}"],
+    ['a{background:image-set("https:example.com/x.png" 1x)}'],
+    ['@font-face{font-family:x;src:src("https:example.com/f.woff2")}'],
+    ['a{background:-webkit-image-set("https:example.com/x.png" 1x)}'],
+    ['background-image:image-set("//example.com/x" 1x)'],
+    ["a{background:image-set('\\2f/example.com/x' 1x)}"],
+    ['a{/* url( */background:url(https://example.com/x.png)}'],
+    ['a{content:"\\"";background:url(https://example.com/x.png)}'],
+    ['a{background:url("https://example.com/x.png"'],
+    ["a{background:url(  https://example.com/x.png  )}"],
+    ['@import url("https://example.com/a;b.css");'],
+    ['a{background:cross-fade(image-set("https://example.com/x.png" 1x), red)}'],
+  ])("is not led astray by %s", (css) => {
+    expect(stripRemoteCss(css)).not.toContain("example.com");
+  });
+
+  it("keeps a string that is only text, whatever it says", () => {
+    const css = '.a::after{content:"see https://example.com"}.b{font-family:"Note: x"}';
+    expect(stripRemoteCss(css)).toBe(css);
+  });
+
+  it("keeps the escapes of what stays, next to something remote", () => {
+    expect(stripRemoteCss('.a\\:b{content:"\\201C";fill:url(https://example.com/p.png)}')).toBe('.a\\:b{content:"\\201C";fill:url("")}');
+  });
+
   it("keeps an escape that hides nothing", () => {
     const css = '.a\\:b{fill:url(#x)}.c::after{content:"\\201C"}';
     expect(stripRemoteCss(css)).toBe(css);
+  });
+});
+
+describe("holdsCss", () => {
+  it.each(["style", "fill", "filter", "mask", "clip-path", "cursor", "marker-end", "STYLE"])("%s may hold CSS", (name) => {
+    expect(holdsCss(name)).toBe(true);
+  });
+  it.each(["href", "xlink:href", "src", "srcset", "alt", "title", "class", "id", "d", "aria-label", "data-id"])("%s does not", (name) => {
+    expect(holdsCss(name)).toBe(false);
   });
 });

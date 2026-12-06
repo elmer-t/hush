@@ -35,15 +35,16 @@ pub const MAIN_WINDOW: &str = "main";
 
 /// Builds the main window: hidden until the page has rendered (#239), no native file
 /// drop (the page handles drags itself), and with safe mode's policy applied to each
-/// page it loads. `config_path` is read on every page load.
-pub fn build(app: &App, config_path: PathBuf) -> tauri::Result<WebviewWindow> {
+/// page it loads. `config_path` is read on every page load; `safe_mode_forced` is
+/// [`Config::safe_mode_forced`] and keeps the strict policy whatever the file says.
+pub fn build(app: &App, config_path: PathBuf, safe_mode_forced: bool) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::default())
         .title("Hush")
         .visible(false)
         .disable_drag_drop_handler()
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
-        .on_web_resource_request(move |_request, response| crate::safe_mode::apply_policy(&config_path, response))
+        .on_web_resource_request(move |_request, response| crate::safe_mode::apply_policy(&config_path, safe_mode_forced, response))
         .build()
 }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -89,11 +90,24 @@ pub struct Config {
     path: PathBuf,
     /// Serialises updates within this process; the file lock does so across processes.
     writing: Mutex<()>,
+    /// Safe mode held on for this run, whatever the file says (#255): set when
+    /// `--safe-mode` was given and the file could not be written.
+    safe_mode_forced: AtomicBool,
 }
 
 impl Config {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, writing: Mutex::new(()) }
+        Self { path, writing: Mutex::new(()), safe_mode_forced: AtomicBool::new(false) }
+    }
+
+    /// Holds safe mode on until the app exits, without touching the file.
+    pub fn force_safe_mode(&self) {
+        self.safe_mode_forced.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`Config::force_safe_mode`] was called in this run.
+    pub fn safe_mode_forced(&self) -> bool {
+        self.safe_mode_forced.load(Ordering::SeqCst)
     }
 
     /// The config as it is on disk now, including changes by other instances.

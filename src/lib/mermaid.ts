@@ -56,6 +56,19 @@ let renders = 0;
 // Made on first use, so the module can be imported where there is no `window` (the unit tests).
 let purifier: ReturnType<typeof DOMPurify> | null = null;
 
+// Mermaid cleans label HTML with the shared DOMPurify instance and puts the result in the
+// page to measure it, before `sanitizeSvg` ever sees the diagram: an <img> in a label would
+// be fetched there. So the shared instance refuses remote content too (#255). Mermaid only
+// adds hooks to it and never removes any; this module is the shared instance's only user in
+// Hush besides mermaid.
+let labelsGuarded = false;
+
+function guardLabels() {
+  if (labelsGuarded) return;
+  refuseRemoteContent(DOMPurify);
+  labelsGuarded = true;
+}
+
 function token(style: CSSStyleDeclaration, name: string): string {
   return style.getPropertyValue(name).trim();
 }
@@ -161,6 +174,7 @@ function render(source: string, theme: Theme): Promise<Result> {
     const id = `hush-mermaid-${++renders}`;
     try {
       const mermaid = await load();
+      guardLabels();
       if (configured !== theme.key) {
         mermaid.initialize(config(theme));
         configured = theme.key;

@@ -93,9 +93,9 @@
   // The chooser a clicked ambiguous or unresolved link opens.
   let linkMenu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
   let showInternals = $state(loadStored(KEYS.showInternals, false, isBoolean));
-  // The Activity panel, toggled from the sidebar footer and with Ctrl+J.
   // The "Safe mode off" marker in the top bar (#255). Hidden until the app says it is off.
   let safeModeOff = $state(false);
+  // The Activity panel, toggled from the sidebar footer and with Ctrl+J.
   let showActivity = $state(loadStored(KEYS.showActivity, false, isBoolean));
   let opened = $state<OpenedNote | null>(null);
   // Set while the open note is read again on the way back to it (#251): the view has

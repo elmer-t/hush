@@ -56,7 +56,8 @@ pub fn run() {
             let config_path = app.path().app_config_dir()?.join("config.json");
             let config = Config::new(config_path.clone());
             // `hush --safe-mode`: the way back in when custom styles made the window unusable (#255).
-            safe_mode::apply_start_argument(&config, std::env::args())?;
+            safe_mode::apply_start_argument(&config, std::env::args());
+            let safe_mode_forced = config.safe_mode_forced();
             let (all_cores, gpu_off, window_dark) = {
                 let c = config.get();
                 // Before any vault opens: SQLCipher can't turn it off again (#153).
@@ -64,7 +65,7 @@ pub fn run() {
                 (c.index_all_cores, c.index_gpu_off, c.window_dark)
             };
             // Built in code so each page load gets safe mode's policy (#255).
-            commands::window::build(app, config_path)?;
+            commands::window::build(app, config_path, safe_mode_forced)?;
             // The window is created hidden and shown once the frontend has rendered (#239).
             commands::window::prepare(app.handle(), window_dark);
             app.manage(config);

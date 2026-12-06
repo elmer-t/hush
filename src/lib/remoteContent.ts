@@ -29,41 +29,127 @@ export function isRemote(url: string): boolean {
   }
 }
 
-/** CSS escapes resolved (`\75 rl(` is `url(`), so a remote URL cannot hide behind them. */
+/** CSS escapes resolved (`\75 rl` is `url`), so a remote URL cannot hide behind them. */
 function unescapeCss(css: string): string {
   return css.replace(/\\([0-9a-f]{1,6})[ \t\n\r\f]?|\\([^\n\r\f0-9a-f])/gi, (_, hex: string | undefined, char: string | undefined) => {
     if (char !== undefined) return char;
     const code = parseInt(hex!, 16);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "�";
   });
 }
 
-/** `url(…)` with any quoting; the last alternative also ends an unclosed one. */
-const URL_TOKEN = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*(?:\)|$)/gi;
-/** `@import "…"` or `@import url(…)`, up to the end of the rule. */
-const IMPORT_RULE = /@import\b[^;]*(?:;|$)/gi;
-/** A quoted string that names another host: `image-set("https://…")`, `src("//…")`. */
-const REMOTE_STRING = /(["'])\s*(?:[a-z][a-z0-9+.-]*:)?[\\/]{2}[^"']*\1/gi;
-
-function strip(css: string): string {
-  return css
-    .replace(IMPORT_RULE, "")
-    .replace(URL_TOKEN, (token, double?: string, single?: string, bare?: string) => (isRemote((double ?? single ?? bare ?? "").trim()) ? 'url("")' : token))
-    .replace(REMOTE_STRING, '""');
-}
+const SPACE = /[ \t\n\r\f]/;
+/** A character of a CSS name; a backslash starts an escape, which is part of the name too. */
+const NAME = /[-\w\\@\u0080-￿]/;
 
 /**
  * `css` (a style sheet, a `style` attribute or a presentation attribute) without anything
  * that loads from another host: `@import` rules go, and remote `url()` targets and remote
- * URL strings become empty. Local references (`url(#arrow)`, `data:`) stay.
+ * URL strings inside a function (`image-set("…")`, `src("…")`) become empty. Local
+ * references (`url(#arrow)`, `data:`) stay, and so does every other character: text that
+ * is kept is kept as written, escapes included.
+ *
+ * Read token by token the way a browser reads CSS (comments, strings, names with escapes,
+ * `url(` with or without quotes), because a pattern over the whole text can be led astray:
+ * in `content:"url(";background:url(https://…)` the first `url(` is only text in a string.
  */
 export function stripRemoteCss(css: string): string {
-  const stripped = strip(css);
-  if (!stripped.includes("\\")) return stripped;
-  // Escapes left: if they hide something remote, use the text with the escapes resolved.
-  const plain = unescapeCss(stripped);
-  const checked = strip(plain);
-  return checked === plain ? stripped : checked;
+  let out = "";
+  let at = 0;
+  /** How many functions are open: a string in one may be a URL the function loads. */
+  let depth = 0;
+
+  /** The end of the string that opens at `from`: after its closing quote, or where its line ends. */
+  const stringEnd = (from: number): number => {
+    const quote = css[from];
+    let i = from + 1;
+    while (i < css.length && css[i] !== quote && !/[\n\r\f]/.test(css[i])) i += css[i] === "\\" ? 2 : 1;
+    return Math.min(css[i] === quote ? i + 1 : i, css.length);
+  };
+  /** What the string from `from` to `end` says. */
+  const stringValue = (from: number, end: number): string => {
+    const closed = end - from >= 2 && css[end - 1] === css[from] && css[end - 2] !== "\\";
+    return unescapeCss(css.slice(from + 1, closed ? end - 1 : end));
+  };
+  const skipSpace = (from: number): number => {
+    let i = from;
+    while (i < css.length && SPACE.test(css[i])) i++;
+    return i;
+  };
+
+  while (at < css.length) {
+    const char = css[at];
+    if (char === "/" && css[at + 1] === "*") {
+      const close = css.indexOf("*/", at + 2);
+      const end = close < 0 ? css.length : close + 2;
+      out += css.slice(at, end);
+      at = end;
+    } else if (char === '"' || char === "'") {
+      const end = stringEnd(at);
+      out += depth > 0 && isRemote(stringValue(at, end)) ? '""' : css.slice(at, end);
+      at = end;
+    } else if (NAME.test(char)) {
+      let end = at;
+      while (end < css.length && NAME.test(css[end])) {
+        // An escape takes the next character with it; a hex escape also one space after it.
+        if (css[end] === "\\") {
+          const hex = /^[0-9a-f]{1,6}[ \t\n\r\f]?/i.exec(css.slice(end + 1, end + 8));
+          end += hex ? hex[0].length : 1;
+        }
+        end++;
+      }
+      end = Math.min(end, css.length);
+      const name = unescapeCss(css.slice(at, end)).toLowerCase();
+      if (name === "@import") {
+        // The whole rule goes, up to its `;` (one inside a string or `url()` does not end it).
+        let i = end;
+        while (i < css.length && css[i] !== ";") {
+          if (css[i] === '"' || css[i] === "'") i = stringEnd(i);
+          else if (css[i] === "(") i = bareEnd(css, i + 1);
+          else i++;
+        }
+        at = Math.min(i + 1, css.length);
+      } else if (name === "url" && css[end] === "(") {
+        const start = skipSpace(end + 1);
+        if (css[start] === '"' || css[start] === "'") {
+          const stop = stringEnd(start);
+          const close = skipSpace(stop);
+          const closed = css[close] === ")";
+          if (isRemote(stringValue(start, stop).trim())) {
+            out += closed || close >= css.length ? 'url("")' : 'url(""';
+            at = closed ? close + 1 : stop;
+            if (!closed && close < css.length) depth++;
+          } else {
+            out += css.slice(at, stop);
+            at = stop;
+            depth++;
+          }
+        } else {
+          const stop = bareEnd(css, start);
+          const closed = css[stop - 1] === ")" && stop > start;
+          const value = unescapeCss(css.slice(start, closed ? stop - 1 : stop)).trim();
+          out += isRemote(value) ? 'url("")' : css.slice(at, stop);
+          at = stop;
+        }
+      } else {
+        out += css.slice(at, end);
+        at = end;
+      }
+    } else {
+      if (char === "(") depth++;
+      else if (char === ")") depth = Math.max(0, depth - 1);
+      out += char;
+      at++;
+    }
+  }
+  return out;
+}
+
+/** After the `)` that closes what opened before `from`, or the end of the text; escapes are skipped. */
+function bareEnd(css: string, from: number): number {
+  let i = from;
+  while (i < css.length && css[i] !== ")") i += css[i] === "\\" ? 2 : 1;
+  return Math.min(i + 1, css.length);
 }
 
 /** Whether any candidate of a `srcset` is remote. */
@@ -74,8 +160,22 @@ export function srcsetIsRemote(srcset: string): boolean {
     .some((url) => url !== "" && isRemote(url));
 }
 
-/** Attributes that make the browser fetch their value, on any element but a link. */
-const FETCHING = ["src", "poster", "background", "href", "xlink:href", "data"];
+/** Where a link points: fetched on any element but `<a>`, where it waits for a click. */
+const LINK_TARGETS = ["href", "xlink:href"];
+/** Attributes that make the browser fetch their value. */
+const FETCHING = ["src", "poster", "background", "data", ...LINK_TARGETS];
+/** Attributes whose value is a URL, a name or text for the reader: never read as CSS. */
+const NOT_CSS = new Set([...FETCHING, "srcset", "alt", "title", "id", "class", "d", "points"]);
+
+/**
+ * Whether the value of attribute `name` may be CSS: `style`, and the presentation
+ * attributes of SVG (`fill`, `filter`, `mask`, `cursor` and the rest). Every attribute is
+ * taken for one unless it is known not to be, so a new presentation attribute is covered.
+ */
+export function holdsCss(name: string): boolean {
+  const lower = name.toLowerCase();
+  return !NOT_CSS.has(lower) && !lower.startsWith("aria-") && !lower.startsWith("data-");
+}
 
 /**
  * Adds the hooks to `purifier`: after its own cleaning, attributes that would fetch from
@@ -88,17 +188,16 @@ export function refuseRemoteContent(purifier: DOMPurify): void {
     if (!(node instanceof Element)) return;
     const link = node.localName === "a";
     for (const name of FETCHING) {
-      if (link && (name === "href" || name === "xlink:href")) continue;
+      if (link && LINK_TARGETS.includes(name)) continue;
       const value = node.getAttribute(name);
       if (value !== null && isRemote(value)) node.removeAttribute(name);
     }
     const srcset = node.getAttribute("srcset");
     if (srcset !== null && srcsetIsRemote(srcset)) node.removeAttribute("srcset");
     for (const attribute of [...node.attributes]) {
-      if (/url\(|@import|\\/i.test(attribute.value) && attribute.name !== "href") {
-        const cleaned = stripRemoteCss(attribute.value);
-        if (cleaned !== attribute.value) node.setAttribute(attribute.name, cleaned);
-      }
+      if (!holdsCss(attribute.name)) continue;
+      const cleaned = stripRemoteCss(attribute.value);
+      if (cleaned !== attribute.value) node.setAttribute(attribute.name, cleaned);
     }
     if (node.localName === "style" && node.textContent) {
       const cleaned = stripRemoteCss(node.textContent);

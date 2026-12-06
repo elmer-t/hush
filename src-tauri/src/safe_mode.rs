@@ -31,9 +31,10 @@ impl AppConfig {
 
 impl Config {
     /// Whether safe mode is on, read from disk now: another instance, or a start with
-    /// `--safe-mode`, may have changed it. A missing or unreadable config means on.
+    /// `--safe-mode`, may have changed it. A missing or unreadable config means on, and
+    /// so does a start with `--safe-mode` that could not write the config.
     pub fn safe_mode(&self) -> bool {
-        self.get().safe_mode()
+        self.safe_mode_forced() || self.get().safe_mode()
     }
 
     /// For commands that serve a gated feature: refuses while safe mode is on.
@@ -49,11 +50,18 @@ pub fn asked_at_start<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> bool 
 
 /// Turns safe mode on in the config when the start arguments ask for it. Called before
 /// the window is built, so the first page already loads under the strict policy.
-pub fn apply_start_argument<S: AsRef<str>>(config: &Config, args: impl IntoIterator<Item = S>) -> std::io::Result<()> {
-    if asked_at_start(args) && !config.safe_mode() {
-        config.update(|c| c.safe_mode_off = false)?;
+///
+/// This is the way back into an unusable window, so it never stops the app from
+/// starting: when the config cannot be written, safe mode is held on for this run
+/// instead, and the file is left for the next start to deal with.
+pub fn apply_start_argument<S: AsRef<str>>(config: &Config, args: impl IntoIterator<Item = S>) {
+    if !asked_at_start(args) || config.safe_mode() {
+        return;
     }
-    Ok(())
+    if let Err(error) = config.update(|c| c.safe_mode_off = false) {
+        eprintln!("hush: {START_ARGUMENT} could not be saved, safe mode is on for this run only: {error}");
+        config.force_safe_mode();
+    }
 }
 
 /// What switching safe mode did.
@@ -71,6 +79,10 @@ pub enum Switched {
 pub fn switch(config: &Config, on: bool, confirm: impl FnOnce() -> bool) -> std::io::Result<Switched> {
     if config.safe_mode() == on {
         return Ok(Switched::Same);
+    }
+    if config.safe_mode_forced() {
+        // Held on because the config could not be written at start; it still says "off".
+        return Err(std::io::Error::other("safe mode is held on for this run because the app config could not be saved"));
     }
     if !on && !confirm() {
         return Ok(Switched::Declined);
@@ -105,9 +117,9 @@ pub fn relax_csp(csp: &str) -> String {
 /// The policy a page of the app gets now, given the strict policy Tauri was about to
 /// send: `None` leaves it as it is. Reads the config at `path` on every call, so the
 /// policy follows the flag without a restart, and anything but a readable config that
-/// says "off" leaves the strict policy.
-pub fn policy_now(path: &Path, strict: &str) -> Option<String> {
-    if AppConfig::load(path).safe_mode() {
+/// says "off" leaves the strict policy. `forced` is [`Config::safe_mode_forced`].
+pub fn policy_now(path: &Path, forced: bool, strict: &str) -> Option<String> {
+    if forced || AppConfig::load(path).safe_mode() {
         return None;
     }
     Some(relax_csp(strict))
@@ -119,9 +131,9 @@ const CSP_HEADER: &str = "Content-Security-Policy";
 /// of the moment. Tauri sets the header on its own HTML pages only, so other responses
 /// (scripts, styles, fonts) pass untouched. Whatever goes wrong here leaves the strict
 /// policy in place.
-pub fn apply_policy(config_path: &Path, response: &mut Response<Cow<'static, [u8]>>) {
+pub fn apply_policy(config_path: &Path, forced: bool, response: &mut Response<Cow<'static, [u8]>>) {
     let Some(header) = response.headers_mut().get_mut(CSP_HEADER) else { return };
-    let Some(relaxed) = header.to_str().ok().and_then(|strict| policy_now(config_path, strict)) else { return };
+    let Some(relaxed) = header.to_str().ok().and_then(|strict| policy_now(config_path, forced, strict)) else { return };
     if let Ok(value) = HeaderValue::from_str(&relaxed) {
         *header = value;
     }
@@ -146,17 +158,17 @@ mod tests {
         let strict = shipped("csp");
 
         let mut response = page(Some(&strict));
-        apply_policy(&path, &mut response);
+        apply_policy(&path, false, &mut response);
         assert_eq!(response.headers()[CSP_HEADER].to_str().unwrap(), strict);
 
         config.update(|c| c.safe_mode_off = true).unwrap();
-        apply_policy(&path, &mut response);
+        apply_policy(&path, false, &mut response);
         assert_eq!(response.headers()[CSP_HEADER].to_str().unwrap(), relax_csp(&strict));
 
         // Back on: the next page load is strict again, with no restart.
         config.update(|c| c.safe_mode_off = false).unwrap();
         let mut next = page(Some(&strict));
-        apply_policy(&path, &mut next);
+        apply_policy(&path, false, &mut next);
         assert_eq!(next.headers()[CSP_HEADER].to_str().unwrap(), strict);
     }
 
@@ -165,7 +177,7 @@ mod tests {
         let (dir, config) = config();
         config.update(|c| c.safe_mode_off = true).unwrap();
         let mut response = page(None);
-        apply_policy(&dir.path().join("config.json"), &mut response);
+        apply_policy(&dir.path().join("config.json"), false, &mut response);
         assert!(response.headers().get(CSP_HEADER).is_none());
     }
 
@@ -275,15 +287,37 @@ mod tests {
                 c.index_all_cores = true;
             })
             .unwrap();
-        apply_start_argument(&config, ["hush"]).unwrap();
+        apply_start_argument(&config, ["hush"]);
         assert!(!config.safe_mode());
-        apply_start_argument(&config, ["hush", "--safe-mode"]).unwrap();
+        apply_start_argument(&config, ["hush", "--safe-mode"]);
         assert!(config.safe_mode());
         assert!(config.get().index_all_cores);
         // Already on: nothing to do, also without a config file.
         let (_other_dir, fresh) = self::config();
-        apply_start_argument(&fresh, ["hush", "--safe-mode"]).unwrap();
+        apply_start_argument(&fresh, ["hush", "--safe-mode"]);
         assert!(fresh.safe_mode());
+    }
+
+    /// `--safe-mode` is the way back in, so a config that cannot be written must not
+    /// stop the start: safe mode is on for the run, and the policy stays strict.
+    #[test]
+    fn the_start_argument_holds_when_the_config_cannot_be_written() {
+        let (dir, off) = self::config();
+        off.update(|c| c.safe_mode_off = true).unwrap();
+        let path = dir.path().join("config.json");
+        // A directory where the lock file belongs: every write fails from here on.
+        std::fs::remove_file(path.with_extension("json.lock")).unwrap();
+        std::fs::create_dir(path.with_extension("json.lock")).unwrap();
+        assert!(off.update(|c| c.safe_mode_off = false).is_err());
+
+        apply_start_argument(&off, ["hush", "--safe-mode"]);
+        assert!(off.safe_mode_forced());
+        assert!(off.safe_mode());
+        assert_eq!(off.require_unsafe(), Err(SafeModeOn));
+        assert_eq!(policy_now(&path, off.safe_mode_forced(), &shipped("csp")), None);
+        // Turning it off is refused, without asking; the file still says "off".
+        assert!(switch(&off, false, || panic!("must not ask")).is_err());
+        assert!(off.get().safe_mode_off);
     }
 
     #[test]
@@ -302,9 +336,9 @@ mod tests {
         let (dir, config) = config();
         let path = dir.path().join("config.json");
         let strict = shipped("csp");
-        assert_eq!(policy_now(&path, &strict), None);
+        assert_eq!(policy_now(&path, false, &strict), None);
         config.update(|c| c.safe_mode_off = false).unwrap();
-        assert_eq!(policy_now(&path, &strict), None);
+        assert_eq!(policy_now(&path, false, &strict), None);
     }
 
     #[test]
@@ -313,9 +347,9 @@ mod tests {
         let path = dir.path().join("config.json");
         for text in ["{not json", r#"{"safe_mode_off":"true"}"#, ""] {
             std::fs::write(&path, text).unwrap();
-            assert_eq!(policy_now(&path, &shipped("csp")), None, "{text}");
+            assert_eq!(policy_now(&path, false, &shipped("csp")), None, "{text}");
         }
-        assert_eq!(policy_now(&dir.path().join("missing").join("config.json"), &shipped("csp")), None);
+        assert_eq!(policy_now(&dir.path().join("missing").join("config.json"), false, &shipped("csp")), None);
     }
 
     #[test]
@@ -323,7 +357,7 @@ mod tests {
         let (dir, config) = config();
         config.update(|c| c.safe_mode_off = true).unwrap();
         let strict = shipped("csp");
-        let relaxed = policy_now(&dir.path().join("config.json"), &strict).unwrap();
+        let relaxed = policy_now(&dir.path().join("config.json"), false, &strict).unwrap();
         assert_eq!(
             relaxed,
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https:; \

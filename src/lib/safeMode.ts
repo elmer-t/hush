@@ -37,6 +37,8 @@ export function returnsToSecurity(): boolean {
  */
 export async function switchSafeMode(on: boolean, save: () => Promise<void>): Promise<boolean> {
   await save();
+  // What it is now: asking for the same again changes nothing, so no reload comes.
+  const before = await api.safeMode();
   const store = session();
   try {
     store?.setItem(RETURN_KEY, "1");
@@ -51,7 +53,7 @@ export async function switchSafeMode(on: boolean, save: () => Promise<void>): Pr
     throw e;
   }
   // Declined, or nothing to change: no reload comes.
-  if (now !== on) forget(store);
+  if (now === before) forget(store);
   return now;
 }
 

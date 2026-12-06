@@ -95,16 +95,21 @@ export function stripFrontmatter(body: string): string {
   return body.replace(FRONTMATTER, "");
 }
 
-let refusesRemote = false;
+// A purifier of our own, so its hook changes nothing for other users of the shared one.
+let purifier: Pick<typeof DOMPurify, "sanitize"> | null = null;
+
+/** Made on first use, not at import: without a DOM (the unit tests) there is nothing to hook. */
+function notePurifier(): Pick<typeof DOMPurify, "sanitize"> {
+  if (purifier) return purifier;
+  if (typeof window === "undefined" || typeof DOMPurify !== "function") return DOMPurify;
+  const own = DOMPurify(window);
+  // A note's image may only come from inside the app, with safe mode on or off (#255).
+  refuseRemoteContent(own);
+  return (purifier = own);
+}
 
 export function renderMarkdown(body: string): string {
-  // On first use, not at import: without a DOM (the unit tests) there is nothing to hook.
-  // A note's image may only come from inside the app, with safe mode on or off (#255).
-  if (!refusesRemote && typeof DOMPurify.addHook === "function") {
-    refuseRemoteContent(DOMPurify);
-    refusesRemote = true;
-  }
-  return DOMPurify.sanitize(md.render(stripFrontmatter(body)), {
+  return notePurifier().sanitize(md.render(stripFrontmatter(body)), {
     FORBID_TAGS: ["style", "form", "input", "button"],
     FORBID_ATTR: ["style"],
   });

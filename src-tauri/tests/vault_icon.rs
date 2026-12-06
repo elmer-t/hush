@@ -99,7 +99,7 @@ fn config_json_is_the_same_with_and_without_an_icon() {
     let fields = serde_json::to_value(AppConfig::default()).unwrap();
     let mut keys: Vec<&str> = fields.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
-    assert_eq!(keys, ["index_all_cores", "index_gpu_off", "index_rates", "memory_security", "recent_vaults", "window_dark"]);
+    assert_eq!(keys, ["index_all_cores", "index_gpu_off", "index_rates", "memory_security", "recent_vaults", "safe_mode_off", "window_dark"]);
 }
 
 /// The icon follows the vault file: a copy under another name shows it after unlock.
