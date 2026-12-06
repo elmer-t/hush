@@ -36,7 +36,7 @@
   }
 </script>
 
-<div class="filters">
+<div class="filters" data-hush="search-filters">
   <div class="head">
     <span class="title">Filters</span>
     <button class="link small-link" onclick={() => (filters = emptyFilters())}>Clear all</button>
@@ -98,7 +98,7 @@
   </div>
 
   <div class="dates">
-    <div class="segmented" role="group" aria-label="Date to filter on">
+    <div data-hush="tabs" class="segmented" role="group" aria-label="Date to filter on">
       <button aria-pressed={filters.dateField === "created"} onclick={() => (filters.dateField = "created")}>Created</button>
       <button aria-pressed={filters.dateField === "updated"} onclick={() => (filters.dateField = "updated")}>Updated</button>
     </div>
@@ -145,7 +145,7 @@
     gap: 10px;
     padding: 12px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--surface);
   }
 
@@ -156,13 +156,13 @@
   }
 
   .title {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-2);
   }
 
   .small-link {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .field {
@@ -173,7 +173,7 @@
   }
 
   .label {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -200,14 +200,14 @@
   }
 
   .dates .segmented {
-    border-radius: 6px;
+    border-radius: var(--radius-md);
   }
 
   .dates .segmented button {
     min-height: 24px;
     padding: 0 8px;
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
   }
 
   .dates input {
@@ -217,7 +217,7 @@
     min-height: 28px;
     padding: 0 6px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .add-attribute {
@@ -233,6 +233,6 @@
     min-height: 28px;
     padding: 0 6px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

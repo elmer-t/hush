@@ -724,7 +724,7 @@
   }
 </script>
 
-<div class="sidebar">
+<div class="sidebar" data-hush="sidebar">
   <div class="top">
     <label class="search" class:active={text !== ""}>
       <Icon name="search" />
@@ -749,6 +749,7 @@
     {#if searching}
       <div class="switches">
         <div
+          data-hush="tabs"
           class="segmented mode-switch"
           role="group"
           aria-label="Search mode"
@@ -765,7 +766,7 @@
           </button>
         </div>
         {#if selectedFolder !== null}
-          <div class="segmented scope-switch" role="group" aria-label="Search scope" title="Alt+F switches while typing">
+          <div data-hush="tabs" class="segmented scope-switch" role="group" aria-label="Search scope" title="Alt+F switches while typing">
             <button aria-pressed={scope === "folder"} title="Search {selectedFolder}" onclick={() => setScope("folder")}>
               This folder
             </button>
@@ -786,7 +787,7 @@
       </div>
     {/if}
     <div class="bar">
-      <div class="segmented" role="group" aria-label="Note list view">
+      <div data-hush="tabs" class="segmented" role="group" aria-label="Note list view">
         <button aria-pressed={view === "tree"} onclick={() => setView("tree")}>Tree</button>
         <button aria-pressed={view === "recent"} onclick={() => setView("recent")}>Recent</button>
         <button
@@ -1057,10 +1058,10 @@
     min-height: 34px;
     padding: 0 6px 0 10px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--surface);
     color: var(--muted);
-    font-size: 14px;
+    font-size: var(--fs-base);
   }
 
   .search:focus-within,
@@ -1077,7 +1078,7 @@
     border: none;
     outline: none;
     background: transparent;
-    font-size: 14px;
+    font-size: var(--fs-base);
   }
 
   .search input::-webkit-search-cancel-button {
@@ -1088,7 +1089,7 @@
     padding: 1px 5px;
     margin-right: 4px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
   }
 
   .bar {
@@ -1116,11 +1117,11 @@
   .count {
     min-width: 18px;
     padding: 0 5px;
-    border-radius: 999px;
+    border-radius: var(--radius-full);
     background: var(--accent);
     color: var(--accent-text);
     user-select: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 18px;
     text-align: center;
   }
@@ -1141,7 +1142,7 @@
   /* The results line, on a line of its own under the toggles. */
   .summary {
     margin-top: -4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -1158,7 +1159,7 @@
   .mode-switch button {
     min-height: 22px;
     padding: 0 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 
   /* A whole-vault search: the folder highlight is not a filter now. */
@@ -1215,10 +1216,10 @@
     max-height: 20vh;
     overflow-y: auto;
     padding: 8px 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--surface);
     border: 1px solid var(--border);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
 
   .notice p,
@@ -1237,7 +1238,7 @@
     align-items: center;
     gap: 6px;
     padding: 8px 8px 8px 14px;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--text);
     color: var(--bg);
     user-select: none;
@@ -1252,11 +1253,11 @@
     gap: 6px;
     padding: 0 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--inverse-button);
     color: var(--bg);
     user-select: none;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .actions button:hover:not(:disabled) {
@@ -1267,7 +1268,7 @@
     padding: 0 8px;
     background: transparent;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     opacity: 0.85;
   }
 
@@ -1282,10 +1283,10 @@
     justify-content: flex-start;
     padding: 0 8px;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-2);
-    font-size: 13.5px;
+    font-size: var(--fs-row);
   }
 
   .trash:hover:not(:disabled) {
@@ -1304,7 +1305,7 @@
   }
 
   .n {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -1323,7 +1324,7 @@
     text-align: left;
     font-weight: normal;
     padding: 2px 8px 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     overflow: hidden;

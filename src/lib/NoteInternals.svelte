@@ -50,7 +50,7 @@
   const short = (hash: string) => `${hash.slice(0, 12)}…`;
 </script>
 
-<section aria-label="Note internals">
+<section aria-label="Note internals" data-hush="details-section">
   <button class="ghost head" aria-expanded={open} onclick={() => (open = !open)}>
     <Icon name={open ? "chevronDown" : "chevronRight"} size={14} strokeWidth={2} />
     <h2>Internals</h2>
@@ -122,13 +122,13 @@
 
   h2 {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
 
   p {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   dl {
@@ -136,7 +136,7 @@
     grid-template-columns: auto minmax(0, 1fr);
     gap: 2px 10px;
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   dt {
@@ -147,7 +147,7 @@
     margin: 0;
     overflow-wrap: anywhere;
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
 
   dd > span {

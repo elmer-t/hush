@@ -837,7 +837,7 @@
   style:--right="{rightColumn}px"
   style:--activity="{activityRow}px"
 >
-  <header>
+  <header data-hush="top-bar">
     <button
       class="ghost icon"
       onclick={() => (showLeft = !showLeft)}
@@ -1007,7 +1007,7 @@
 
   {#if details}
     {#if showRight}
-      <div class="right">
+      <div class="right" data-hush="details">
         {#if opened && summary && meta}
           <MetadataPanel
             {meta}
@@ -1135,7 +1135,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -1173,7 +1173,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 

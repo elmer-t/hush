@@ -41,7 +41,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .strength[data-level="weak"] {
@@ -64,7 +64,7 @@
 
   .meter span {
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--radius-2xs);
     background: var(--border);
   }
 

@@ -1,0 +1,3 @@
+/* The order of the cascade layers (#254): `app` (src/app.css), then `components` (every
+   component's <style>). Linked first in src/app.html. See docs/theming.md. */
+@layer app, components;

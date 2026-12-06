@@ -171,7 +171,7 @@
   <button type="button" onclick={open}>Discover tags…</button>
 </div>
 
-<dialog bind:this={dialog} aria-labelledby="discover-title" onclose={closed}>
+<dialog data-hush="dialog" bind:this={dialog} aria-labelledby="discover-title" onclose={closed}>
   <header>
     <h2 id="discover-title">Discover tags</h2>
     <button type="button" class="ghost" onclick={() => dialog?.close()}>Close</button>
@@ -340,7 +340,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .entry button {
@@ -353,7 +353,7 @@
     max-height: calc(100vh - 48px);
     padding: 0;
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: var(--radius-2xl);
     background: var(--raised);
     color: var(--text);
     box-shadow: var(--shadow);
@@ -377,19 +377,19 @@
 
   h2 {
     margin: 0;
-    font-size: 17px;
+    font-size: var(--fs-xl);
     font-weight: 600;
   }
 
   h3 {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
 
   p {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .controls {
@@ -405,7 +405,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .controls input[type="number"] {
@@ -450,7 +450,7 @@
     gap: 8px;
     padding: 14px 16px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--surface);
   }
 
@@ -461,7 +461,7 @@
   }
 
   .head .muted {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .create {
@@ -476,7 +476,7 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .notes {
@@ -484,7 +484,7 @@
     overflow: auto;
     padding: 6px 8px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .title {
@@ -492,7 +492,7 @@
   }
 
   .folder {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .sample li,
@@ -522,28 +522,28 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .create-form input:not([type="checkbox"]) {
     min-height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .hint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   label.whole {
     display: flex;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .pick {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .pick span {

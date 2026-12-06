@@ -1,3 +1,10 @@
+/* Cascade layers (#254). Everything the app styles is in a layer: this file in `app`, each
+   component's <style> in `components` (wrapped by `svelte.config.js`). A stylesheet outside
+   any layer, such as a custom theme added last, therefore wins over both without
+   `!important`, whatever the specificity. See docs/theming.md. The order is declared in
+   static/layers.css as well: the build drops this line. */
+@layer app, components;
+
 /* Fonts are bundled: the CSP blocks every remote load. */
 @import "@fontsource/ibm-plex-sans/400.css";
 @import "@fontsource/ibm-plex-sans/500.css";
@@ -6,6 +13,8 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "@fontsource-variable/source-serif-4/opsz.css";
 @import "@fontsource-variable/source-serif-4/opsz-italic.css";
+
+@layer app {
 
 :root {
   --bg: #f6f6f3;
@@ -29,6 +38,8 @@
   --selection-text: #5e1e2b;
   /* Selected text (#245): every text colour of the editor reaches 4.5:1 on it. */
   --text-selection: #ffe9ee;
+  /* Other occurrences of the selected word in the editor; the same in dark. */
+  --selection-match: #99ff7780;
   --warn: #8a5100;
   --warn-soft: #fbefd9;
   --ok: #2e7a3c;
@@ -56,6 +67,19 @@
   --syn-number: #8a4b00;
   --syn-type: #1b5a85;
   --syn-def: #5a44a8;
+  --graph-1: #4e79a7;
+  --graph-2: #f28e2b;
+  --graph-3: #e15759;
+  --graph-4: #76b7b2;
+  --graph-5: #59a14f;
+  --graph-6: #edc948;
+  --graph-7: #b07aa1;
+  --graph-8: #ff9da7;
+  --graph-9: #9c755f;
+  --graph-10: #86bcb6;
+  --graph-11: #d37295;
+  --graph-12: #8cd17d;
+  --graph-none: #9a9d96;
   --inverse-button: #3a3c38;
   --scrim: rgba(26, 27, 25, 0.32);
   --shadow: 0 2px 4px rgba(20, 20, 15, 0.06), 0 12px 32px rgba(20, 20, 15, 0.12);
@@ -65,11 +89,47 @@
   --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
 
   font-family: var(--sans);
-  font-size: 14px;
+  font-size: var(--fs-base);
   line-height: 1.45;
   color: var(--text);
   background: var(--bg);
   color-scheme: light;
+}
+
+/* Type and corner scales (#254). Not colours, so they have no dark values. Sizes in `em`
+   (relative to the text around them) stay where they are used. */
+:root {
+  --fs-2xs: 10.5px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  /* Rows of the folder tree and the note lists. */
+  --fs-row: 13.5px;
+  --fs-base: 14px;
+  --fs-lg: 15px;
+  --fs-xl: 17px;
+  --fs-2xl: 20px;
+  --fs-3xl: 22px;
+  --fs-4xl: 26px;
+  --fs-5xl: 28px;
+
+  --radius-2xs: 2px;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 14px;
+  --radius-full: 999px;
+
+  /* The editor: Source is monospaced, Live is the serif page. */
+  --editor-source-size: 13px;
+  --editor-source-line: 1.75;
+  --editor-live-size: 18px;
+  --editor-live-line: 1.7;
+  --editor-live-h1: 26px;
+  --editor-live-h2: 21px;
+  --editor-live-h3: 18px;
 }
 
 /* Scrollbars (#243). The editor draws its own (EditorScrollbar.svelte), so the native ones
@@ -160,6 +220,19 @@
   --syn-number: #e3b56b;
   --syn-type: #88c0e8;
   --syn-def: #bcaef2;
+  --graph-1: #6fa3d8;
+  --graph-2: #f5a04a;
+  --graph-3: #f07a7c;
+  --graph-4: #86cdc7;
+  --graph-5: #74bf68;
+  --graph-6: #f0d264;
+  --graph-7: #c796ba;
+  --graph-8: #ffb3bb;
+  --graph-9: #c09a82;
+  --graph-10: #9bd1ca;
+  --graph-11: #e58fb0;
+  --graph-12: #a4e294;
+  --graph-none: #8b8f88;
   --inverse-button: #c9ccc6;
   --scrim: rgba(0, 0, 0, 0.55);
   --shadow: 0 2px 4px rgba(0, 0, 0, 0.4), 0 16px 40px rgba(0, 0, 0, 0.45);
@@ -215,6 +288,19 @@
     --syn-number: #e3b56b;
     --syn-type: #88c0e8;
     --syn-def: #bcaef2;
+    --graph-1: #6fa3d8;
+    --graph-2: #f5a04a;
+    --graph-3: #f07a7c;
+    --graph-4: #86cdc7;
+    --graph-5: #74bf68;
+    --graph-6: #f0d264;
+    --graph-7: #c796ba;
+    --graph-8: #ffb3bb;
+    --graph-9: #c09a82;
+    --graph-10: #9bd1ca;
+    --graph-11: #e58fb0;
+    --graph-12: #a4e294;
+    --graph-none: #8b8f88;
     --inverse-button: #c9ccc6;
     --scrim: rgba(0, 0, 0, 0.55);
     --shadow: 0 2px 4px rgba(0, 0, 0, 0.4), 0 16px 40px rgba(0, 0, 0, 0.45);
@@ -387,7 +473,7 @@ textarea {
   min-height: 32px;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
 }
@@ -430,7 +516,7 @@ button {
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
   white-space: nowrap;
@@ -480,8 +566,8 @@ button.icon {
 button.small {
   min-height: 28px;
   padding: 0 10px;
-  border-radius: 6px;
-  font-size: 13px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-md);
 }
 
 button.small.icon {
@@ -522,20 +608,20 @@ label {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
 label > input,
 label > select,
 label > textarea {
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 /* A keyboard shortcut shown next to its action. */
 .kbd {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 400;
   color: var(--muted);
 }
@@ -551,7 +637,7 @@ label > textarea {
   flex: none;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--seg);
 }
 
@@ -560,10 +646,10 @@ label > textarea {
   padding: 0 10px;
   gap: 6px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .segmented button[aria-pressed="true"] {
@@ -580,11 +666,11 @@ label > textarea {
   gap: 2px;
   min-height: 26px;
   padding: 0 2px 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--accent-soft);
   color: var(--accent-soft-text);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 
@@ -600,7 +686,7 @@ label > textarea {
   min-height: 22px;
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
 }
@@ -626,12 +712,12 @@ input.add-chip {
   padding: 0 6px;
   border: 1px dashed var(--border-strong);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .card {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   background: var(--surface);
 }
 
@@ -640,10 +726,10 @@ input.add-chip {
   display: flex;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--warn-soft);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .callout > svg {
@@ -683,7 +769,7 @@ input.add-chip {
 
 mark {
   padding: 0 2px;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background: var(--mark);
   color: var(--mark-text);
 }
@@ -695,3 +781,5 @@ mark {
   background: var(--highlight);
   color: var(--highlight-text);
 }
+
+} /* @layer app */

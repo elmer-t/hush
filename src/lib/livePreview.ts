@@ -136,7 +136,7 @@ const frontmatter = StateField.define<DecorationSet>({
 /** The typography of a note in Live: one centred serif column. */
 const theme = EditorView.theme({
   "&": { height: "100%", color: "var(--text)", backgroundColor: "transparent" },
-  ".cm-scroller": { fontFamily: "var(--serif)", fontSize: "18px", lineHeight: "1.7" },
+  ".cm-scroller": { fontFamily: "var(--serif)", fontSize: "var(--editor-live-size)", lineHeight: "var(--editor-live-line)" },
   ".cm-content": {
     maxWidth: "calc(680px + 48px)",
     margin: "0 auto",
@@ -148,9 +148,9 @@ const theme = EditorView.theme({
   ".cm-cursor": { borderLeftColor: "var(--text)" },
   ".cm-line.cm-live-h1, .cm-line.cm-live-h2, .cm-line.cm-live-h3, .cm-line.cm-live-h4, .cm-line.cm-live-h5, .cm-line.cm-live-h6":
     { fontWeight: "600", lineHeight: "1.3", paddingTop: "0.5em", paddingBottom: "0.15em" },
-  ".cm-line.cm-live-h1": { fontSize: "26px" },
-  ".cm-line.cm-live-h2": { fontSize: "21px" },
-  ".cm-line.cm-live-h3": { fontSize: "18px" },
+  ".cm-line.cm-live-h1": { fontSize: "var(--editor-live-h1)" },
+  ".cm-line.cm-live-h2": { fontSize: "var(--editor-live-h2)" },
+  ".cm-line.cm-live-h3": { fontSize: "var(--editor-live-h3)" },
   ".cm-line.cm-live-h4": { fontSize: "1em" },
   ".cm-line.cm-live-h5": { fontSize: "0.83em" },
   ".cm-line.cm-live-h6": { fontSize: "0.67em" },
@@ -161,7 +161,7 @@ const theme = EditorView.theme({
   ".cm-live-sub, .cm-live-sup": { fontSize: "0.75em", lineHeight: "0" },
   ".cm-live-sub": { verticalAlign: "sub" },
   ".cm-live-sup": { verticalAlign: "super" },
-  ".cm-live-mark": { background: "var(--highlight)", color: "var(--highlight-text)", borderRadius: "3px" },
+  ".cm-live-mark": { background: "var(--highlight)", color: "var(--highlight-text)", borderRadius: "var(--radius-xs)" },
   ".cm-live-mark .cm-live-syntax": { color: "var(--highlight-text)", opacity: "0.6" },
   ".cm-live-code": {
     fontFamily: "var(--mono)",
@@ -169,7 +169,7 @@ const theme = EditorView.theme({
     background: "var(--code)",
     border: "1px solid var(--border)",
     padding: "0.1em 0.3em",
-    borderRadius: "4px",
+    borderRadius: "var(--radius-sm)",
   },
   ".cm-live-link, .cm-live-wikilink": {
     color: "var(--accent)",
@@ -187,7 +187,7 @@ const theme = EditorView.theme({
     padding: "2px 0 6px",
     borderBottom: "1px solid var(--border)",
     fontFamily: "var(--sans)",
-    fontSize: "13px",
+    fontSize: "var(--fs-md)",
     color: "var(--muted)",
     cursor: "text",
     overflow: "hidden",
@@ -195,7 +195,7 @@ const theme = EditorView.theme({
     textOverflow: "ellipsis",
   },
   ".cm-live-properties-label": { fontWeight: "600" },
-  ".cm-line.cm-live-frontmatter": { fontFamily: "var(--mono)", fontSize: "13px", color: "var(--muted)" },
+  ".cm-line.cm-live-frontmatter": { fontFamily: "var(--mono)", fontSize: "var(--fs-md)", color: "var(--muted)" },
 });
 
 /** Everything the Live editor adds on top of the shared editor setup. */

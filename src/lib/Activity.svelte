@@ -119,7 +119,7 @@
   }
 </script>
 
-<section class="activity" aria-label="Activity">
+<section class="activity" data-hush="activity" aria-label="Activity">
   <header>
     <Icon name="activity" size={15} />
     <h2>Activity</h2>
@@ -302,7 +302,7 @@
     min-height: 0;
     border-top: 1px solid var(--border);
     background: var(--panel);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   header {
@@ -318,14 +318,14 @@
   h2,
   h3 {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text);
   }
 
   .kbd {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
 
@@ -402,9 +402,9 @@
   .state {
     display: inline-block;
     padding: 0 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     background: var(--seg);
     color: var(--text-2);
   }
@@ -429,7 +429,7 @@
     display: block;
     height: 3px;
     margin-top: 2px;
-    border-radius: 2px;
+    border-radius: var(--radius-2xs);
     background: var(--seg);
     overflow: hidden;
   }
@@ -496,7 +496,7 @@
     flex: none;
     width: auto;
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   ol {
@@ -507,7 +507,7 @@
     padding: 4px 0;
     list-style: none;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 
   li {

@@ -34,6 +34,10 @@ pub struct AppConfig {
     /// the page has loaded (#239). The theme choice itself lives in the webview's storage.
     #[serde(default)]
     pub window_dark: Option<bool>,
+    /// The page's background (`--bg`, as `#rrggbb`) when the last run ended, for the same
+    /// purpose (#254): a theme can give the page a background other than the built-in two.
+    #[serde(default)]
+    pub window_bg: Option<String>,
 }
 
 impl AppConfig {

@@ -43,6 +43,7 @@
 
 <div
   class="list"
+  data-hush="note-list"
   bind:clientHeight={height}
   onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
   {@attach selectionKeys(onselectall, onclearselection)}
@@ -57,6 +58,7 @@
     {#each hits.slice(first, last) as { note, snippet, why }, i (note.id)}
       <button
         class="item"
+        data-hush="note-row"
         class:selected={note.id === selectedId}
         class:picked={picked.has(note.id)}
         aria-current={note.id === selectedId}
@@ -128,7 +130,7 @@
     gap: 10px;
     padding: 10px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: none;
     color: var(--text);
     text-align: left;
@@ -159,7 +161,7 @@
     align-items: center;
     justify-content: center;
     border: 1px solid var(--border-strong);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
   }
 
   .check.on {
@@ -198,20 +200,20 @@
 
   .rating {
     flex: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
   }
 
   .date {
     flex: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
   .folder {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -232,9 +234,9 @@
     flex: none;
     padding: 0 5px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: var(--fs-2xs);
     line-height: 15px;
     color: var(--muted);
   }
@@ -251,7 +253,7 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
-    font-size: 13px;
+    font-size: var(--fs-md);
     line-height: 1.35;
     color: var(--text-2);
     overflow-wrap: anywhere;
