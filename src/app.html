@@ -5,11 +5,11 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hush</title>
-    <!-- The order of the cascade layers (#254), before any stylesheet loads: the build
-         drops the same line from app.css, and the order would then follow load order. -->
-    <style>
-      @layer app, components;
-    </style>
+    <!-- The order of the cascade layers (#254), before any other stylesheet: the build
+         drops the same line from app.css, and the order would then follow load order.
+         A file, not an inline <style>: Tauri gives an inline one a nonce and adds it to
+         style-src, and a nonce there switches 'unsafe-inline' off for everything else. -->
+    <link rel="stylesheet" href="%sveltekit.assets%/layers.css" />
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

@@ -2,7 +2,7 @@
    component's <style> in `components` (wrapped by `svelte.config.js`). A stylesheet outside
    any layer, such as a custom theme added last, therefore wins over both without
    `!important`, whatever the specificity. See docs/theming.md. The order is declared in
-   app.html as well: the build drops this line. */
+   static/layers.css as well: the build drops this line. */
 @layer app, components;
 
 /* Fonts are bundled: the CSP blocks every remote load. */

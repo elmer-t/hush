@@ -51,11 +51,16 @@ describe("the layers", () => {
     expect(first).toBe("@layer app, components;");
   });
 
-  it("are declared in app.html too, before any stylesheet: the build drops the line from app.css", () => {
+  it("are declared in a stylesheet that app.html links before any other: the build drops the line from app.css", () => {
     const html = read("../app.html");
-    const style = html.indexOf("@layer app, components;");
-    expect(style).toBeGreaterThan(0);
-    expect(style).toBeLessThan(html.indexOf("%sveltekit.head%"));
+    const link = html.indexOf('href="%sveltekit.assets%/layers.css"');
+    expect(link).toBeGreaterThan(0);
+    expect(link).toBeLessThan(html.indexOf("%sveltekit.head%"));
+    expect(read("../../static/layers.css").replace(/\/\*[\s\S]*?\*\//g, "").trim()).toBe("@layer app, components;");
+  });
+
+  it("are not declared in an inline <style>: Tauri would add a nonce to style-src, which switches 'unsafe-inline' off", () => {
+    expect(read("../app.html").replace(/<!--[\s\S]*?-->/g, "")).not.toMatch(/<style/);
   });
 
   it("hold every rule of app.css", () => {
