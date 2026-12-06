@@ -72,6 +72,6 @@ cat <<'EOF'
 Frontend:  npm test | npm run check | npm run build
 Backend:   (cd src-tauri && cargo test --no-fail-fast)
            The first debug build takes about 5 minutes, the suite about 3.
-Browser:   npm run dev &   then
-           NODE_PATH=$(npm root -g) node scripts/check-<name>.cjs
+Browser:   bash scripts/browser-check.sh <name> [arguments]
+           Starts the dev server if needed and runs scripts/check-<name>.cjs.
 EOF
