@@ -9,10 +9,12 @@
     type Compacted,
     type GpuStatus,
     type MemorySecurity,
+    type ThemeState,
     type VaultIcon,
     type VaultSpace,
   } from "$lib/api";
-  import { switchSafeMode } from "$lib/safeMode";
+  import { SECURITY_SECTION, switchSafeMode } from "$lib/safeMode";
+  import { chooseNoTheme, tryTheme, userTheme } from "$lib/userTheme.svelte";
   import { compactNote, elapsedText } from "$lib/compact";
   import { formatSize } from "$lib/size";
   import { gpuText } from "$lib/gpu";
@@ -30,12 +32,10 @@
     onreviewtag: (tag: string) => void;
     /** Called when compacting starts (true) and ends (false). */
     oncompacting?: (running: boolean) => void;
-    /** Stores pending edits; called before safe mode is switched, which reloads the page. */
-    onsave?: () => Promise<void>;
     /** Called when the vault's icon was changed, so the top bar follows at once. */
     onvaulticon?: (icon: VaultIcon | null) => void;
   };
-  let { onreviewtag, oncompacting, onvaulticon, onsave }: Props = $props();
+  let { onreviewtag, oncompacting, onvaulticon }: Props = $props();
 
   // Held here and in the top bar only, never in localStorage: it is vault data (#241).
   let vaultIcon = $state<VaultIcon | null>(null);
@@ -81,6 +81,39 @@
     theme = value;
     setThemePreference(value);
   }
+
+  // Custom themes (#256). `null` until the app has answered: the controls are then disabled.
+  let themes = $state<ThemeState | null>(null);
+  let themeBusy = $state(false);
+  let themeStatus = $state("");
+  let themeError = $state("");
+  const themesOn = $derived(themes?.safeMode === false);
+  // While a theme is on trial the question is answered first: no second theme under it.
+  const themeLocked = $derived(!themesOn || themeBusy || userTheme.trial !== null);
+
+  /** Asks the app for the themes folder as it is now. */
+  async function loadThemes() {
+    themes = await api.themeState().catch(() => null);
+  }
+
+  /** Runs one action of the custom theme controls, then shows the folder as it is now. */
+  async function themeAction(act: () => Promise<string | void>) {
+    themeError = themeStatus = "";
+    themeBusy = true;
+    try {
+      themeStatus = (await act()) ?? "";
+    } catch (e) {
+      themeError = errorMessage(e);
+    }
+    await loadThemes();
+    themeBusy = false;
+  }
+
+  const chooseCustomTheme = (name: string) => themeAction(() => (name === "" ? chooseNoTheme() : tryTheme(name)));
+  // Reads the folder again, and the theme in use: an edited file goes on trial like a new one.
+  const reloadThemes = () => themeAction(async () => (userTheme.applied ? tryTheme(userTheme.applied) : undefined));
+  const createStarterTheme = () => themeAction(async () => `Made ${await api.createStarterTheme()} in the themes folder. Choose it above to try it.`);
+  const openThemesFolder = () => themeAction(() => api.openThemesFolder());
 
   let minutes = $state(10);
   let minutesStatus = $state("");
@@ -238,6 +271,7 @@
     void loadSpace();
     api.indexAllCores().then((on) => (allCores = on), () => {});
     api.safeMode().then((on) => (safeMode = on), () => {});
+    void loadThemes();
     api.memorySecurity().then((m) => ((memory = m), (wipeMemory = m.on)), () => {});
     api.gpuStatus().then((s) => ((gpu = s), (useGpu = s.enabled)), () => {});
     api.restorePosition().then((on) => (restorePosition = on), () => {});
@@ -278,7 +312,9 @@
     safeModeBusy = true;
     try {
       // Turning it off asks in a native dialog; a "no" leaves it on.
-      safeMode = await switchSafeMode(input.checked, async () => void (await onsave?.()));
+      safeMode = await switchSafeMode(input.checked);
+      // No page load follows (#262): the custom theme controls are told here.
+      await loadThemes();
     } catch (err) {
       safeModeError = errorMessage(err);
     }
@@ -493,6 +529,46 @@
           {/each}
         </div>
         <p class="muted">System follows the operating system's setting. Stored on this device, not in the vault.</p>
+
+        <div class="custom-theme" data-custom-themes={themes === null ? undefined : themesOn ? "on" : "off"}>
+          <label>
+            Custom theme
+            <select
+              value={userTheme.applied ?? ""}
+              disabled={themeLocked}
+              onchange={(e) => chooseCustomTheme(e.currentTarget.value)}
+            >
+              <option value="">None</option>
+              {#each themes?.themes ?? [] as name (name)}
+                <option value={name}>{name}</option>
+              {/each}
+            </select>
+          </label>
+          <div class="actions start">
+            <button type="button" disabled={themeLocked} onclick={openThemesFolder}>Open themes folder</button>
+            <button type="button" disabled={themeLocked} onclick={reloadThemes}>Reload</button>
+            <button type="button" disabled={themeLocked} onclick={createStarterTheme}>Create starter theme</button>
+          </div>
+          {#if themes && !themesOn}
+            <p class="muted">
+              Custom themes need safe mode off. See
+              <a href="#{SECURITY_SECTION}" onclick={(e) => jump(e, SECURITY_SECTION)}>Settings → Security</a>.
+            </p>
+          {:else if themesOn}
+            <p class="muted">
+              A theme is a <code>.css</code> file in <code>{themes?.folder}</code>. It can restyle everything in Hush. Fonts
+              and images go in the same folder and are named by a relative <code>url()</code>; nothing is loaded from
+              the internet. Hush asks before it keeps one.
+            </p>
+            {#if themes?.chosen && themes.paused && !userTheme.applied}
+              <p class="muted" data-paused-theme>
+                Last used: <strong>{themes.chosen}</strong>. Safe mode has been on since, so choose it again to use it.
+              </p>
+            {/if}
+          {/if}
+          {#if themeStatus}<p class="muted" role="status">{themeStatus}</p>{/if}
+          {#if themeError}<p class="error" role="alert">{themeError}</p>{/if}
+        </div>
       </div>
 
       <form class="card" onsubmit={saveAuthor}>
@@ -553,8 +629,8 @@
         </p>
         {#if safeMode === false}
           <p role="status">
-            Safe mode is off. Custom styles can go online, can send what is on screen to a server, and can hide or
-            imitate parts of Hush. If Hush becomes unusable, start it with <code>--safe-mode</code>.
+            Safe mode is off. Custom styles can hide or imitate parts of Hush and can make it unusable. They cannot
+            make Hush go online. If Hush becomes unusable, start it with <code>--safe-mode</code>.
           </p>
         {/if}
         {#if safeModeError}<p class="error" role="alert">{safeModeError}</p>{/if}
@@ -949,6 +1025,29 @@
     align-items: center;
     justify-content: flex-end;
     gap: 12px;
+  }
+
+  .actions.start {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .custom-theme {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 6px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+
+  .custom-theme p {
+    margin: 0;
+  }
+
+  .custom-theme code {
+    overflow-wrap: anywhere;
   }
 
   .sizes {

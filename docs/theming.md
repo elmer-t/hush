@@ -2,7 +2,88 @@
 
 How Hush's look is built, for anyone restyling it: the tokens every visual value goes
 through, the cascade layers, the `data-hush` hooks, and what CSS cannot reach. Built in #254.
-Loading a stylesheet of your own is a separate feature (custom themes, #256).
+To load a stylesheet of your own, see [Writing a theme](#writing-a-theme) (custom themes, #256).
+
+## Writing a theme
+
+A theme is one `.css` file. It can change anything CSS can reach: colours, fonts, sizes,
+spacing, layout.
+
+1. **Turn safe mode off** in Settings → Security. Hush explains the risks first. With safe
+   mode on, no theme is read or applied.
+2. **Put the file in the themes folder**: `themes` beside Hush's `config.json`
+   (`%APPDATA%\<Hush's folder>\themes` on Windows). Settings → General → Theme shows the
+   path and has **Open themes folder**. **Create starter theme** writes `starter.css` there:
+   every token below with its built-in value, light and dark, each commented out. As
+   written it changes nothing.
+3. **Choose it** under Settings → General → Theme → Custom theme. Hush applies it and asks
+   **Keep this theme?** Answer within 15 seconds, or the theme is removed again: a theme
+   that hides the question, or everything, undoes itself.
+4. After editing the file, press **Reload**. The theme goes on trial again.
+
+Rules for the file:
+
+- A file name ending in `.css`, UTF-8 text, directly in the themes folder.
+- Do not wrap your rules in `@layer`. Outside any layer they win over the app's own
+  ([How a stylesheet wins](#how-a-stylesheet-wins)).
+- Dark values go under `:root[data-theme="dark"]` ([Light and dark](#light-and-dark)).
+  System / Light / Dark keeps working with a theme on top.
+- Start with [tokens](#tokens); use the [hooks](#hooks) for structure.
+
+### Fonts and images
+
+A theme brings its own. Put the files in the themes folder, in a subfolder if you like, and
+name them with a relative `url()`:
+
+```
+themes/
+  ocean.css
+  ocean/
+    Inter.woff2
+    paper.png
+```
+
+```css
+@font-face {
+  font-family: "Inter";
+  src: url("ocean/Inter.woff2") format("woff2");
+}
+:root { --sans: "Inter", sans-serif; }
+[data-hush="settings"] { background-image: url("ocean/paper.png"); }
+```
+
+When Hush reads the theme it puts each such file into the text as a `data:` URL. You can
+also write `data:` URLs yourself.
+
+- **File types:** woff2, woff, ttf, otf, png, jpg, jpeg, webp, gif, svg.
+- **Paths:** relative to the themes folder, forward slashes, plain names. No `..`, no
+  names starting with a dot, no `%20` or `?v=2`; quote a name with spaces
+  (`url("ocean/My Font.woff2")`). A path Hush does not take is left as written and loads
+  nothing.
+- **Size:** the theme with its files embedded is at most 20 MB. A file takes a third more
+  than its size on disk.
+- Only `url()` is read. `@import` of another file does not work: put the rules in one file.
+
+### Nothing is loaded from the internet
+
+Hush loads no remote stylesheet, image or font for a theme, with safe mode on or off: the
+page's policy blocks it. A rule such as `@import "https://fonts.example/css"` or
+`url(https://…)` does nothing. When you choose a theme that has such URLs, the question
+names the hosts so you know what to bring along as files. That is a search of the text,
+which misses URLs written with CSS escapes; those are not loaded either. Scripts, `fetch`
+and frames are blocked as well.
+
+What a theme can still do is hide or imitate parts of Hush, warnings included. Use only
+themes you wrote or have read.
+
+Where a theme does not apply: the native title bar and dialogs, and anywhere while safe
+mode is on. It does apply on the Unlock screen.
+
+**Getting out of a broken theme:** wait 15 seconds if you have not kept it. If you have,
+choose None under Custom theme, or turn safe mode on. If the window is unusable, start Hush
+as `hush.exe --safe-mode`: it starts without the theme. The theme stays chosen but is not applied
+again until you choose and keep it once more. Deleting the file works too: Hush then starts
+without a theme and says so.
 
 ## How a stylesheet wins
 
@@ -189,6 +270,8 @@ attributes stay:
 | `import` | The Import page |
 | `trash` | The Trash page |
 | `dialog` | A dialog drawn by the app |
+| `theme-keep` | The "Keep this theme?" question. It uses system colours, not the tokens, so that a theme cannot make it unreadable by accident |
+| `theme-notice` | The notice that the stored theme could not be loaded |
 | `context-menu` | A right-click menu |
 
 Inside a part, select by element and ARIA state where you can
