@@ -57,6 +57,16 @@ describe("colorResolver", () => {
     expect(compute).toHaveBeenCalledTimes(2);
   });
 
+  it("asks again after forget, as the same text can mean another colour in another theme", () => {
+    let text = "rgb(26, 27, 25)";
+    const resolve = colorResolver({ compute: () => text, paint: () => null });
+    expect(resolve("currentcolor").r).toBe(26);
+    text = "rgb(231, 233, 229)";
+    expect(resolve("currentcolor").r).toBe(26);
+    resolve.forget();
+    expect(resolve("currentcolor").r).toBe(231);
+  });
+
   it("gives an opaque colour when the browser can do neither", () => {
     const resolve = colorResolver({ compute: () => "", paint: () => null });
     expect(resolve("nonsense").a).toBe(1);

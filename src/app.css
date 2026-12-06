@@ -38,7 +38,7 @@
   --selection-text: #5e1e2b;
   /* Selected text (#245): every text colour of the editor reaches 4.5:1 on it. */
   --text-selection: #ffe9ee;
-  /* Other occurrences of the selected word in the editor. */
+  /* Other occurrences of the selected word in the editor; the same in dark. */
   --selection-match: #99ff7780;
   --warn: #8a5100;
   --warn-soft: #fbefd9;
@@ -193,7 +193,6 @@
   --selection: #35212a;
   --selection-text: #f2c9d0;
   --text-selection: #5b172e;
-  --selection-match: #99ff7780;
   --warn: #e8a94f;
   --warn-soft: #372a14;
   --ok: #7cc68a;
@@ -262,7 +261,6 @@
     --selection: #35212a;
     --selection-text: #f2c9d0;
     --text-selection: #5b172e;
-  --selection-match: #99ff7780;
     --warn: #e8a94f;
     --warn-soft: #372a14;
     --ok: #7cc68a;

@@ -53,7 +53,7 @@ fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// The window's background: the one the page reported, else the built-in one of the scheme.
-fn background(reported: Option<&str>, dark: bool) -> Color {
+fn window_color(reported: Option<&str>, dark: bool) -> Color {
     let (r, g, b) = reported.and_then(parse_hex).unwrap_or(if dark { BG_DARK } else { BG_LIGHT });
     Color(r, g, b, 255)
 }
@@ -89,7 +89,7 @@ pub fn prepare(app: &AppHandle, stored_dark: Option<bool>, stored_bg: Option<&st
         let dark = stored_dark.unwrap_or_else(|| matches!(window.theme(), Ok(Theme::Dark)));
         // A stored background belongs to the stored scheme; without one there is none.
         let reported = stored_dark.and(stored_bg);
-        let _ = window.set_background_color(Some(background(reported, dark)));
+        let _ = window.set_background_color(Some(window_color(reported, dark)));
     }
     let app = app.clone();
     std::thread::spawn(move || {
@@ -114,7 +114,7 @@ pub fn set_window_scheme(
     dark: bool,
     background: Option<String>,
 ) -> Result<()> {
-    let _ = window.set_background_color(Some(self::background(background.as_deref(), dark)));
+    let _ = window.set_background_color(Some(window_color(background.as_deref(), dark)));
     remember(&config, dark, background.as_deref())?;
     Ok(())
 }
@@ -142,10 +142,10 @@ mod tests {
     #[test]
     fn the_window_gets_the_reported_background_or_the_one_of_the_scheme() {
         let rgb = |c: Color| (c.0, c.1, c.2, c.3);
-        assert_eq!(rgb(background(Some("#102030"), false)), (0x10, 0x20, 0x30, 255));
-        assert_eq!(rgb(background(Some("#102030"), true)), (0x10, 0x20, 0x30, 255));
-        assert_eq!(rgb(background(None, true)), (BG_DARK.0, BG_DARK.1, BG_DARK.2, 255));
-        assert_eq!(rgb(background(Some("oklch(0.2 0 0)"), false)), (BG_LIGHT.0, BG_LIGHT.1, BG_LIGHT.2, 255));
+        assert_eq!(rgb(window_color(Some("#102030"), false)), (0x10, 0x20, 0x30, 255));
+        assert_eq!(rgb(window_color(Some("#102030"), true)), (0x10, 0x20, 0x30, 255));
+        assert_eq!(rgb(window_color(None, true)), (BG_DARK.0, BG_DARK.1, BG_DARK.2, 255));
+        assert_eq!(rgb(window_color(Some("oklch(0.2 0 0)"), false)), (BG_LIGHT.0, BG_LIGHT.1, BG_LIGHT.2, 255));
     }
 
     /// After the page reports a `--bg`, the stored value is that colour (#254).

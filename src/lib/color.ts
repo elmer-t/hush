@@ -44,10 +44,14 @@ export type ColorBackend = {
 
 const CACHE_SIZE = 200;
 
-/** A resolver on `backend`; it remembers what it has worked out. */
+/**
+ * A resolver on `backend`. It remembers what it has worked out until `forget` is called:
+ * the same text can mean another colour after a theme change (`currentcolor`, or a value
+ * that is no colour and so gives the text colour).
+ */
 export function colorResolver(backend: ColorBackend) {
   const cache = new Map<string, Rgba>();
-  return (value: string): Rgba => {
+  const resolve = (value: string): Rgba => {
     const hit = cache.get(value);
     if (hit) return hit;
     const computed = backend.compute(value);
@@ -57,7 +61,11 @@ export function colorResolver(backend: ColorBackend) {
     cache.set(value, color);
     return color;
   };
+  return Object.assign(resolve, { forget: () => cache.clear() });
 }
+
+/** A fill no computed colour is written as (computed colours are never hex). */
+const REFUSED = hexText({ r: 1, g: 2, b: 3, a: 1 });
 
 let probe: HTMLElement | null = null;
 let pixel: CanvasRenderingContext2D | null = null;
@@ -77,7 +85,10 @@ const browser: ColorBackend = {
     pixel ??= Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
     if (!pixel) return null;
     pixel.clearRect(0, 0, 1, 1);
+    // A canvas keeps its fill when it is given a value it can't read.
+    const before = (pixel.fillStyle = REFUSED);
     pixel.fillStyle = css;
+    if (pixel.fillStyle === before && parseColor(css) === null) return null;
     pixel.fillRect(0, 0, 1, 1);
     const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
     return { r, g, b, a: +(a / 255).toFixed(3) };
@@ -91,6 +102,9 @@ const resolve = colorResolver(browser);
  * gives the page's text colour, so a broken token never makes something invisible.
  */
 export const resolveColor = (value: string): Rgba => resolve(value);
+
+/** Drops what the resolver remembers. `theme.ts` calls it on every theme change, before its listeners. */
+export const forgetColors = (): void => resolve.forget();
 
 /** The text of the token `name` (`--accent`) on <html>, as it is now. */
 export const tokenText = (name: string): string => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

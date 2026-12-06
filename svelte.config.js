@@ -9,7 +9,7 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
  * Puts every component's styles in the `components` cascade layer (#254), so a stylesheet
  * outside any layer (a custom theme) wins over them without `!important`. Svelte scopes
  * `.row` to `.row.svelte-<hash>`, which a plain `.row` rule could otherwise never beat.
- * The layer order is declared at the top of `src/app.css`.
+ * The layer order (`app`, then `components`) is declared in `src/app.html`.
  */
 const componentLayer = {
   name: "component-layer",

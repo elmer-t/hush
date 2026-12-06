@@ -9,7 +9,7 @@
 // the media query says what the OS wants, not what the user chose.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { hexText, tokenColor } from "$lib/color";
+import { forgetColors, hexText, tokenColor, tokenText } from "$lib/color";
 import { KEYS, loadStored, oneOf, saveStored } from "$lib/layout";
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -50,6 +50,7 @@ export function onThemeChange(listener: (scheme: Scheme) => void): () => void {
 }
 
 function announce(next: Scheme) {
+  forgetColors();
   mirrorTheme(next);
   for (const listener of [...listeners]) listener(next);
 }
@@ -71,10 +72,14 @@ function apply() {
   announce(next);
 }
 
-/** The page's background (`--bg`) as `#rrggbb`; `null` where there is no document to ask. */
+/**
+ * The page's background (`--bg`) as `#rrggbb`. `null` where there is no document to ask,
+ * and while the stylesheet has not loaded (no token yet): the window then keeps the
+ * built-in background of the scheme.
+ */
 function pageBackground(): string | null {
   try {
-    return hexText(tokenColor("--bg"));
+    return tokenText("--bg") ? hexText(tokenColor("--bg")) : null;
   } catch {
     return null;
   }

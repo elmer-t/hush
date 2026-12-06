@@ -107,6 +107,7 @@
     palette: GraphPalette;
     tag: string;
     label: string;
+    labelSize: number;
     dimmed: string;
     edges: Record<"link" | "meaning" | "tag", string>;
   };
@@ -118,6 +119,8 @@
       palette: readPalette(),
       tag: rgbaText(accent),
       label: rgbaText(tokenColor("--text")),
+      // The renderer wants pixels; 12 when the token is not a pixel size.
+      labelSize: parseFloat(tokenText("--fs-sm")) || 12,
       dimmed: rgbaText(muted, 0.35),
       edges: { link: rgbaText(muted, 0.45), meaning: rgbaText(accent, 0.55), tag: rgbaText(accent, 0.25) },
     };
@@ -140,11 +143,12 @@
     colors = null;
     if (!graph || !sigma) return;
     const g = graph;
-    const { edges, label } = theme();
+    const { edges, label, labelSize } = theme();
     g.forEachEdge((edge, attr) => g.setEdgeAttribute(edge, "color", edges[attr.kind as keyof typeof edges]));
     g.forEachNode((key, attr) => g.setNodeAttribute(key, "color", nodeColor(attr)));
     sigma.setSetting("labelColor", { color: label });
     sigma.setSetting("labelFont", tokenText("--sans"));
+    sigma.setSetting("labelSize", labelSize);
     sigma.refresh({ skipIndexation: true });
   }
 
@@ -212,7 +216,7 @@
       labelRenderedSizeThreshold: s.labelSize,
       labelColor: { color: theme().label },
       labelFont: tokenText("--sans"),
-      labelSize: 12,
+      labelSize: theme().labelSize,
       enableEdgeEvents: g.size <= EDGE_EVENTS_MAX,
       hideEdgesOnMove: g.size > EDGE_EVENTS_MAX,
       zIndex: true,
