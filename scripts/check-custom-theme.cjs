@@ -1,13 +1,12 @@
 // Browser check for custom themes (#256): the controls in Settings → General → Theme, a
 // theme on trial and the "Keep this theme?" question with its countdown, what a theme can
-// restyle without `!important`, the notice for a theme that refers to remote content, a
-// switch of safe mode that unloads the theme without loading the page again, and the kept
-// theme on the Unlock screen (#262).
+// restyle without `!important`, the notice for a theme that refers to remote content, the
+// kept theme on the Unlock screen (#262), and a run started with `--safe-mode` that skips it (#264).
 // Needs `npm run dev` (Vite on :1420, or HUSH_DEV_URL) and Playwright:
 //   bash scripts/browser-check.sh custom-theme [screenshot dir]
 // Exits 1 when a check fails.
 //
-// The backend is mocked, so the rules of `read_theme` (safe mode, names, size) are not
+// The backend is mocked, so the rules of `read_theme` (names, size) are not
 // checked here: `cargo test themes` does that. The dev server sends no
 // Content-Security-Policy either, so that the policy stops a theme's remote loads needs the
 // built app (verify-hush on Windows). What is checked here is that a theme without remote
@@ -33,8 +32,8 @@ const FILES = {
 };
 
 /**
- * Runs in the page before the app. Safe mode, the theme files and the stored choice are kept
- * in sessionStorage (seeded from `setup` on the first load), so they survive a reload.
+ * Runs in the page before the app. Whether the run started with `--safe-mode` (`check.safe`),
+ * the theme files and the stored choice are kept in sessionStorage (seeded from `setup` on the first load), so they survive a reload.
  */
 function backend({ note, setup }) {
   if (sessionStorage.getItem("check.seeded") === null) {
@@ -67,36 +66,16 @@ function backend({ note, setup }) {
     vault_space: () => ({ fileBytes: 1e6, reclaimableBytes: 0, trashNotes: 0, trashTextBytes: 0, neededBytes: 1e6, incremental: true, worthCompacting: false }),
     third_party_notices: () => "",
     vault_status: () => (state("check.locked", false) ? null : { name: "work", path: "C:\\vaults\\work.hush", icon: null }),
-    safe_mode: () => state("check.safe", true),
-    // As the app does (src-tauri/src/themes.rs): nothing is read while safe mode is on.
-    theme_state: () => {
-      const safeMode = state("check.safe", true);
-      return { safeMode, themes: safeMode ? [] : Object.keys(state("check.files", {})).sort(), chosen: state("check.chosen", null), paused: state("check.paused", false), folder: "C:\\Users\\me\\AppData\\Roaming\\hush\\themes" };
-    },
+    theme_state: () => ({ safeMode: state("check.safe", false), themes: Object.keys(state("check.files", {})).sort(), chosen: state("check.chosen", null), folder: "C:\\Users\\me\\AppData\\Roaming\\hush\\themes" }),
     read_theme: ({ name }) => {
       log(`read ${name}`);
-      if (state("check.safe", true)) refuse("safeModeOn", "safe mode is on; turn it off in Settings → Security to use this");
       const files = state("check.files", {});
       if (!(name in files)) refuse("theme", `the theme “${name}” is not in the themes folder`);
       return files[name];
     },
-    keep_theme: ({ name }) => { log(`keep ${name}`); keep("check.chosen", name); keep("check.paused", false); return null; },
+    keep_theme: ({ name }) => { log(`keep ${name}`); keep("check.chosen", name); return null; },
     create_starter_theme: () => { keep("check.files", { ...state("check.files", {}), "starter.css": "/* starter */" }); log("starter"); return "starter.css"; },
     open_themes_folder: () => { log("open folder"); return null; },
-    // As the app does: turning off asks (the answer is `check.answer`); the page is not loaded again.
-    set_safe_mode: ({ on }) => {
-      const now = state("check.safe", true);
-      if (now === on) return now;
-      if (!on) {
-        log("asked");
-        if (!state("check.answer", false)) return now;
-      }
-      keep("check.safe", on);
-      // As `AppConfig::set_safe_mode` does: going on pauses a chosen theme.
-      if (on) keep("check.paused", state("check.chosen", null) !== null);
-      log(`safe mode ${on ? "on" : "off"}`);
-      return on;
-    },
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback: () => 0,
@@ -117,7 +96,7 @@ async function main() {
   };
   const errors = [];
 
-  /** A page with the mocked backend; `setup` seeds safe mode, the files and the stored choice. */
+  /** A page with the mocked backend; `setup` seeds a `--safe-mode` run, the files and the stored choice. */
   async function open(setup, { scheme = "light", unlocked = true } = {}) {
     const ctx = await browser.newContext({ colorScheme: scheme, viewport: { width: 1300, height: 800 } });
     const page = await ctx.newPage();
@@ -130,7 +109,7 @@ async function main() {
     });
     // The countdown runs on the page's clock: the check moves it instead of waiting.
     await page.clock.install();
-    await page.addInitScript(backend, { note: NOTE, setup: { "check.safe": false, "check.files": FILES, "check.locked": !unlocked, ...setup } });
+    await page.addInitScript(backend, { note: NOTE, setup: { "check.files": FILES, "check.locked": !unlocked, ...setup } });
     await page.addInitScript(() => localStorage.setItem("hush.layout.editorMode", JSON.stringify("live")));
     await page.goto(URL);
     if (unlocked) await page.locator(".row.folder[title=docs]").waitFor();
@@ -151,25 +130,30 @@ async function main() {
   const shot = async (page, name) => SHOTS && (await page.screenshot({ path: `${SHOTS}/${name}.png` }));
   const color = (page, selector, property) => page.evaluate(([s, p]) => getComputedStyle(document.querySelector(s))[p], [selector, property]);
 
-  // 1. Safe mode on: the control is there, disabled, and points to Security. No theme, whatever is stored.
+  // 1. A run started with --safe-mode (#264): the stored theme is not read or applied, Settings
+  // says why, and the controls work, so the user can choose None or try a theme.
   {
     const { ctx, page } = await open({ "check.safe": true, "check.chosen": "tokens.css" });
     await page.waitForTimeout(300);
-    check("safe mode on: no theme in the page, with one stored", (await theme(page)) === null);
-    check("safe mode on: the theme was not read", !(await log(page)).some((l) => l.startsWith("read")));
+    check("--safe-mode: no theme in the page, with one stored", (await theme(page)) === null);
+    check("--safe-mode: the theme was not read", !(await log(page)).some((l) => l.startsWith("read")));
     await openSettings(page);
-    await page.locator('[data-custom-themes="off"]').waitFor();
-    check("safe mode on: the custom theme control is disabled", await select(page).isDisabled());
+    const hint = page.locator("[data-safe-mode-run]");
+    await hint.waitFor();
+    check("--safe-mode: Settings names the skipped theme and the control is on None", /tokens\.css/.test(await hint.innerText()) && (await select(page).inputValue()) === "");
+    check("--safe-mode: the custom theme control is enabled", await select(page).isEnabled());
     for (const name of ["Open themes folder", "Reload", "Create starter theme"]) {
-      check(`safe mode on: ${name} is disabled`, await page.getByRole("button", { name }).isDisabled());
+      check(`--safe-mode: ${name} is enabled`, await page.getByRole("button", { name }).isEnabled());
     }
-    const hint = page.locator('[data-custom-themes="off"] p', { hasText: "safe mode off" });
-    check("safe mode on: it says why, and where to change it", (await hint.count()) === 1 && (await hint.getByRole("link", { name: "Settings → Security" }).count()) === 1);
-    await shot(page, "theme-safe-mode-on");
+    check("--safe-mode: no Safe mode switch anywhere", (await page.getByRole("switch", { name: "Safe mode" }).count()) === 0);
+    await shot(page, "theme-safe-mode-run");
+    await select(page).selectOption("tokens.css");
+    await question(page).waitFor();
+    check("--safe-mode: choosing the theme asks the keep question", (await theme(page))?.text === FILES["tokens.css"]);
     await ctx.close();
   }
 
-  // 2. Safe mode off: a theme of tokens recolours the app; it is on trial until kept.
+  // 2. A theme of tokens recolours the app; it is on trial until kept.
   for (const scheme of ["light", "dark"]) {
     const { ctx, page, remote } = await open({}, { scheme });
     await page.locator(".row.folder[title=docs]").click();
@@ -182,7 +166,7 @@ async function main() {
       diagram: await page.evaluate(() => document.querySelector(".mermaid-block svg")?.outerHTML ?? ""),
     };
     await openSettings(page);
-    await page.locator('[data-custom-themes="on"]').waitFor();
+    await page.locator('[data-custom-themes="ready"]').waitFor();
     check(`${scheme}: the themes in the folder are listed`, (await select(page).locator("option").allTextContents()).join() === ["None", ...Object.keys(FILES).sort()].join());
     await select(page).selectOption("tokens.css");
     await question(page).waitFor();
@@ -233,7 +217,7 @@ async function main() {
     await page.locator("main .cm-content").waitFor();
     const rowBefore = await color(page, '[data-hush="note-row"]', "height");
     await openSettings(page);
-    await page.locator('[data-custom-themes="on"]').waitFor();
+    await page.locator('[data-custom-themes="ready"]').waitFor();
     await select(page).selectOption("structure.css");
     await question(page).waitFor();
     check("structure: no !important in the theme", !/!important/.test(FILES["structure.css"]));
@@ -258,7 +242,7 @@ async function main() {
   {
     const { ctx, page } = await open({});
     await openSettings(page);
-    await page.locator('[data-custom-themes="on"]').waitFor();
+    await page.locator('[data-custom-themes="ready"]').waitFor();
     await select(page).selectOption("hides-all.css");
     await page.waitForFunction(() => document.getElementById("hush-user-theme"));
     check("hides-all: nothing is visible, the question included", !(await question(page).isVisible()) && !(await page.locator('[data-hush="top-bar"]').isVisible()));
@@ -282,7 +266,7 @@ async function main() {
   {
     const { ctx, page, remote } = await open({});
     await openSettings(page);
-    await page.locator('[data-custom-themes="on"]').waitFor();
+    await page.locator('[data-custom-themes="ready"]').waitFor();
     await select(page).selectOption("online.css");
     await question(page).waitFor();
     const text = await question(page).innerText();
@@ -308,7 +292,7 @@ async function main() {
     check("reload: without an answer the theme goes, although it was kept before", (await log(page)).at(-1) === "keep null");
 
     await page.getByRole("button", { name: "Create starter theme" }).click();
-    await page.locator('[data-custom-themes="on"] [role="status"]', { hasText: "starter.css" }).waitFor();
+    await page.locator('[data-custom-themes="ready"] [role="status"]', { hasText: "starter.css" }).waitFor();
     check("starter: the new file is in the list", (await select(page).locator("option").allTextContents()).includes("starter.css"));
     await page.getByRole("button", { name: "Open themes folder" }).click();
     await page.waitForTimeout(100);
@@ -327,12 +311,12 @@ async function main() {
     await shot(page, "theme-unlock-screen");
     await ctx.close();
   }
-  // With safe mode on the Unlock screen has no theme and reads none.
+  // In a --safe-mode run the Unlock screen has no theme and reads none.
   {
     const { ctx, page } = await open({ "check.chosen": "tokens.css", "check.safe": true }, { unlocked: false });
     await page.waitForTimeout(500);
-    check("unlock screen, safe mode on: no theme element with a theme stored", (await theme(page)) === null);
-    check("unlock screen, safe mode on: the theme was not read", !(await log(page)).some((l) => l.startsWith("read")));
+    check("unlock screen, --safe-mode: no theme element with a theme stored", (await theme(page)) === null);
+    check("unlock screen, --safe-mode: the theme was not read", !(await log(page)).some((l) => l.startsWith("read")));
     await ctx.close();
   }
   {
@@ -342,39 +326,6 @@ async function main() {
     check("after unlock: no question for a theme that was kept", (await question(page).count()) === 0);
     await openSettings(page);
     check("after unlock: the control shows it", (await select(page).inputValue()) === "tokens.css");
-    await ctx.close();
-  }
-  // Safe mode was on in between: the choice is offered, not applied.
-  {
-    const { ctx, page } = await open({ "check.chosen": "tokens.css", "check.paused": true });
-    await page.waitForTimeout(300);
-    check("paused: the theme is not applied by itself", (await theme(page)) === null);
-    await openSettings(page);
-    await page.locator("[data-paused-theme]").waitFor();
-    check("paused: Settings names the last theme and the control is on None", /tokens\.css/.test(await page.locator("[data-paused-theme]").innerText()) && (await select(page).inputValue()) === "");
-    await select(page).selectOption("tokens.css");
-    await question(page).waitFor();
-    check("paused: choosing it again asks the keep question", true);
-    await ctx.close();
-  }
-  // Turning safe mode on with a theme applied removes it at once; turning it off again does not bring it back.
-  {
-    const { ctx, page } = await open({ "check.chosen": "tokens.css", "check.answer": true });
-    await page.waitForFunction(() => document.getElementById("hush-user-theme"));
-    await openSettings(page);
-    const toggle = page.getByRole("switch", { name: "Safe mode" });
-    await page.evaluate(() => (window.__sameDocument = true));
-    await toggle.click();
-    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]").includes("safe mode on") && !document.getElementById("hush-user-theme"));
-    await page.locator('[data-custom-themes="off"]').waitFor();
-    const reads = (await log(page)).filter((l) => l.startsWith("read")).length;
-    check("safe mode turned on: the theme is gone from the page", (await theme(page)) === null);
-    check("safe mode turned on: the stored choice is kept", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("check.chosen")))) === "tokens.css");
-    await toggle.click();
-    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]").includes("safe mode off"));
-    await page.locator("[data-paused-theme]").waitFor();
-    check("safe mode switched twice: the page was never loaded again", (await page.evaluate(() => window.__sameDocument)) === true);
-    check("safe mode off again: the theme is offered, not applied or read", (await theme(page)) === null && (await log(page)).filter((l) => l.startsWith("read")).length === reads);
     await ctx.close();
   }
   // The file is gone.

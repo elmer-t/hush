@@ -1,6 +1,5 @@
 //! Custom themes (#256), for Settings → General → Theme and for the workspace, which
-//! applies the kept theme at the start. The rules are in [`crate::themes`]; every
-//! command but the state and "no theme" is refused while safe mode is on.
+//! applies the kept theme at the start. The rules are in [`crate::themes`].
 
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -9,7 +8,7 @@ use super::Result;
 use crate::config::Config;
 use crate::themes::{ThemeError, ThemeState};
 
-/// Whether custom themes are available, the theme files, and the stored choice.
+/// The theme files, the stored choice, and whether this run started with `--safe-mode`.
 #[tauri::command(async)]
 pub fn theme_state(config: State<'_, Config>) -> ThemeState {
     config.theme_state()

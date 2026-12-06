@@ -12,14 +12,12 @@ export type LockReason = "manual" | "idle";
 export type MemorySecurity = { on: boolean; active: boolean };
 /** Custom themes as Settings → General → Theme shows them (#256). */
 export type ThemeState = {
-  /** Custom themes are off while this is true. */
+  /** This run was started with `--safe-mode`: the stored theme is not applied at the start (#264). */
   safeMode: boolean;
-  /** Theme files, by name; empty while safe mode is on. */
+  /** Theme files, by name. */
   themes: string[];
   /** The stored choice. */
   chosen: string | null;
-  /** The choice is not applied until it has been tried and kept again. */
-  paused: boolean;
   /** Where the files go. */
   folder: string;
 };
@@ -318,17 +316,9 @@ export const api = {
   autoLockMinutes: () => invoke<number>("auto_lock_minutes"),
   setAutoLockMinutes: (minutes: number) => invoke<void>("set_auto_lock_minutes", { minutes }),
   changePassphrase: (current: string, next: string) => invoke<void>("change_passphrase", { current, new: next }),
-  /** Whether safe mode is on (#255): only Hush's own code and styles are shown. */
-  safeMode: () => invoke<boolean>("safe_mode"),
-  /**
-   * Turns safe mode on or off; resolves to whether it is on afterwards. Turning it off asks
-   * in a native dialog first. After a change the app reloads the page, so save pending
-   * edits before calling.
-   */
-  setSafeMode: (on: boolean) => invoke<boolean>("set_safe_mode", { on }),
-  /** Whether custom themes are available, the theme files and the stored choice (#256). */
+  /** The theme files, the stored choice, and whether this run started with `--safe-mode` (#256, #264). */
   themeState: () => invoke<ThemeState>("theme_state"),
-  /** The text of a theme file, by name. Refused (`safeModeOn`) while safe mode is on. */
+  /** The text of a theme file, by name. */
   readTheme: (name: string) => invoke<string>("read_theme", { name }),
   /** Stores the theme the user kept; `null` stores that there is none. */
   keepTheme: (name: string | null) => invoke<void>("keep_theme", { name }),

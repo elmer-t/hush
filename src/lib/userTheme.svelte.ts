@@ -1,15 +1,14 @@
 // The custom theme in the page (#256): a style file of the user's own, read through the
 // app (`read_theme`) and added as one <style> element, last in <head> and outside any
-// cascade layer, so it wins over the app's own styles (docs/theming.md). Only while safe
-// mode is off. It is there from the start of the app, the Unlock screen included (#262):
-// the page's policy loads nothing from the internet in either state, so a theme has no
-// way to send anything out. Fonts and images come embedded in the text (`theme_files.rs`).
+// cascade layer, so it wins over the app's own styles (docs/theming.md). It is there from
+// the start of the app, the Unlock screen included (#262), unless the app was started with
+// `--safe-mode` (#264). The page's policy loads nothing from the internet, so a theme has
+// no way to send anything out. Fonts and images come embedded in the text (`theme_files.rs`).
 //
 // A theme can hide or break anything, this module's own question included. So a theme
 // that is chosen or reloaded is on trial: unless the user keeps it within 15 seconds it is
 // removed again. The countdown runs here, where CSS cannot reach it.
 import { api, errorMessage } from "$lib/api";
-import { onSafeModeChange } from "$lib/safeMode";
 import { themeChanged } from "$lib/theme";
 
 export const STYLE_ID = "hush-user-theme";
@@ -94,9 +93,9 @@ function show(name: string | null, css: string | null) {
 }
 
 /**
- * At the start of the app: applies the theme that was kept before. Nothing is applied while safe mode
- * is on, or while the choice is paused (safe mode was on since it was kept). A theme that
- * can no longer be read is dropped, with a notice.
+ * At the start of the app: applies the theme that was kept before. Nothing is applied in a run
+ * started with `--safe-mode`; the choice stays stored for the next start. A theme that can no
+ * longer be read is dropped, with a notice.
  */
 export async function startUserTheme(): Promise<void> {
   let state;
@@ -106,7 +105,7 @@ export async function startUserTheme(): Promise<void> {
     return;
   }
   const name = state?.chosen;
-  if (!state || state.safeMode !== false || !name || state.paused) return;
+  if (!state || state.safeMode || !name) return;
   try {
     show(name, await api.readTheme(name));
   } catch (e) {
@@ -175,16 +174,10 @@ export async function chooseNoTheme(): Promise<void> {
   await api.keepTheme(null);
 }
 
-/** Takes the theme out of the page; the stored choice stays. For safe mode going on. */
+/** Takes the theme out of the page; the stored choice stays. */
 export function stopUserTheme() {
   endTrial();
   trials++;
   userTheme.notice = "";
   show(null, null);
 }
-
-// Safe mode going on unloads the theme at once, without loading the page again (#262). The
-// app has paused the stored choice by then, so going off again does not bring it back.
-onSafeModeChange((on) => {
-  if (on) stopUserTheme();
-});

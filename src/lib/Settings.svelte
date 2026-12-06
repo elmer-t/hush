@@ -13,7 +13,6 @@
     type VaultIcon,
     type VaultSpace,
   } from "$lib/api";
-  import { SECURITY_SECTION, switchSafeMode } from "$lib/safeMode";
   import { chooseNoTheme, tryTheme, userTheme } from "$lib/userTheme.svelte";
   import { compactNote, elapsedText } from "$lib/compact";
   import { formatSize } from "$lib/size";
@@ -87,9 +86,8 @@
   let themeBusy = $state(false);
   let themeStatus = $state("");
   let themeError = $state("");
-  const themesOn = $derived(themes?.safeMode === false);
   // While a theme is on trial the question is answered first: no second theme under it.
-  const themeLocked = $derived(!themesOn || themeBusy || userTheme.trial !== null);
+  const themeLocked = $derived(themes === null || themeBusy || userTheme.trial !== null);
 
   /** Asks the app for the themes folder as it is now. */
   async function loadThemes() {
@@ -270,7 +268,6 @@
     getVersion().then((v) => (version = v), () => {});
     void loadSpace();
     api.indexAllCores().then((on) => (allCores = on), () => {});
-    api.safeMode().then((on) => (safeMode = on), () => {});
     void loadThemes();
     api.memorySecurity().then((m) => ((memory = m), (wipeMemory = m.on)), () => {});
     api.gpuStatus().then((s) => ((gpu = s), (useGpu = s.enabled)), () => {});
@@ -299,28 +296,6 @@
       }
     }
     showNotices = !showNotices;
-  }
-
-  // Safe mode (#255). `null` until the app has said which it is: the switch is then disabled.
-  let safeMode = $state<boolean | null>(null);
-  let safeModeBusy = $state(false);
-  let safeModeError = $state("");
-
-  async function saveSafeMode(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    safeModeError = "";
-    safeModeBusy = true;
-    try {
-      // Turning it off asks in a native dialog; a "no" leaves it on.
-      safeMode = await switchSafeMode(input.checked);
-      // No page load follows (#262): the custom theme controls are told here.
-      await loadThemes();
-    } catch (err) {
-      safeModeError = errorMessage(err);
-    }
-    safeModeBusy = false;
-    // The checkbox shows what was clicked, which a "no" or an error did not make true.
-    input.checked = safeMode ?? true;
   }
 
   async function saveWipeMemory() {
@@ -530,7 +505,7 @@
         </div>
         <p class="muted">System follows the operating system's setting. Stored on this device, not in the vault.</p>
 
-        <div class="custom-theme" data-custom-themes={themes === null ? undefined : themesOn ? "on" : "off"}>
+        <div class="custom-theme" data-custom-themes={themes ? "ready" : undefined}>
           <label>
             Custom theme
             <select
@@ -549,20 +524,17 @@
             <button type="button" disabled={themeLocked} onclick={reloadThemes}>Reload</button>
             <button type="button" disabled={themeLocked} onclick={createStarterTheme}>Create starter theme</button>
           </div>
-          {#if themes && !themesOn}
+          {#if themes}
             <p class="muted">
-              Custom themes need safe mode off. See
-              <a href="#{SECURITY_SECTION}" onclick={(e) => jump(e, SECURITY_SECTION)}>Settings → Security</a>.
+              A theme is a <code>.css</code> file in <code>{themes.folder}</code>. It can restyle everything in Hush,
+              and can hide or imitate parts of it, so use only themes you wrote or have read. Fonts and images go in the
+              same folder and are named by a relative <code>url()</code>; nothing is loaded from the internet. Hush asks
+              before it keeps one. If a theme makes Hush unusable, start it with <code class="nowrap">--safe-mode</code>.
             </p>
-          {:else if themesOn}
-            <p class="muted">
-              A theme is a <code>.css</code> file in <code>{themes?.folder}</code>. It can restyle everything in Hush. Fonts
-              and images go in the same folder and are named by a relative <code>url()</code>; nothing is loaded from
-              the internet. Hush asks before it keeps one.
-            </p>
-            {#if themes?.chosen && themes.paused && !userTheme.applied}
-              <p class="muted" data-paused-theme>
-                Last used: <strong>{themes.chosen}</strong>. Safe mode has been on since, so choose it again to use it.
+            {#if themes.safeMode && themes.chosen && !userTheme.applied}
+              <p class="muted" data-safe-mode-run>
+                Hush was started with <code class="nowrap">--safe-mode</code>, so <strong>{themes.chosen}</strong> is not applied this
+                time. It applies again at the next start. Choose None to stop using it.
               </p>
             {/if}
           {/if}
@@ -611,31 +583,6 @@
 
     <section data-hush="settings-section" id="settings-security" aria-labelledby="settings-security-h">
       <h2 id="settings-security-h" tabindex="-1"><span class="num" aria-hidden="true">02</span>Security</h2>
-      <div class="card" data-safe-mode={safeMode === null ? undefined : safeMode ? "on" : "off"}>
-        <h3>Safe mode</h3>
-        <label class="check">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={safeMode ?? true}
-            disabled={safeMode === null || safeModeBusy}
-            onchange={saveSafeMode}
-          />
-          Safe mode
-        </label>
-        <p class="muted">
-          Hush shows only its own code and styles. Turn it off to use features that load styles of your own, such as
-          custom themes. Hush explains the risks before it turns off. Applies to this computer.
-        </p>
-        {#if safeMode === false}
-          <p role="status">
-            Safe mode is off. Custom styles can hide or imitate parts of Hush and can make it unusable. They cannot
-            make Hush go online. If Hush becomes unusable, start it with <code>--safe-mode</code>.
-          </p>
-        {/if}
-        {#if safeModeError}<p class="error" role="alert">{safeModeError}</p>{/if}
-      </div>
-
       <form class="card" onsubmit={saveMinutes}>
         <h3>Auto-lock</h3>
         <label>
@@ -1048,6 +995,10 @@
 
   .custom-theme code {
     overflow-wrap: anywhere;
+  }
+
+  .custom-theme code.nowrap {
+    white-space: nowrap;
   }
 
   .sizes {

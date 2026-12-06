@@ -17,7 +17,6 @@ pub mod locale;
 pub mod models;
 pub mod notes;
 pub mod review;
-pub mod safe_mode;
 pub mod search;
 pub mod tags;
 pub mod themes;
@@ -56,9 +55,6 @@ pub enum CommandError {
     /// Downloading, importing or removing a model's files.
     #[error("{0}")]
     ModelFiles(String),
-    /// A feature that safe mode gates was asked for while it is on (#255).
-    #[error(transparent)]
-    SafeModeOn(#[from] crate::safe_mode::SafeModeOn),
     /// A custom theme could not be listed, read, kept or made (#256).
     #[error("{0}")]
     Theme(crate::themes::ThemeError),
@@ -79,11 +75,7 @@ impl From<crate::import::ImportError> for CommandError {
 
 impl From<crate::themes::ThemeError> for CommandError {
     fn from(e: crate::themes::ThemeError) -> Self {
-        match e {
-            // The same error as from any other gated feature.
-            crate::themes::ThemeError::SafeModeOn(e) => Self::SafeModeOn(e),
-            e => Self::Theme(e),
-        }
+        Self::Theme(e)
     }
 }
 
@@ -133,7 +125,6 @@ impl CommandError {
             Self::UnknownModel(_) => "unknownModel",
             Self::ModelUnavailable(_) => "modelUnavailable",
             Self::ModelFiles(_) => "modelFiles",
-            Self::SafeModeOn(_) => "safeModeOn",
             Self::Theme(_) => "theme",
             Self::Notices(_) => "notices",
         }
@@ -171,8 +162,7 @@ mod tests {
             CommandError::ModelUnavailable(_) => 6,
             CommandError::ModelFiles(_) => 7,
             CommandError::Notices(_) => 8,
-            CommandError::SafeModeOn(_) => 9,
-            CommandError::Theme(_) => 10,
+            CommandError::Theme(_) => 9,
         }
     }
 
@@ -188,7 +178,6 @@ mod tests {
             (CommandError::ModelUnavailable("m".into()), "modelUnavailable"),
             (CommandError::ModelFiles("m".into()), "modelFiles"),
             (CommandError::Notices("m".into()), "notices"),
-            (crate::safe_mode::SafeModeOn.into(), "safeModeOn"),
             (crate::themes::ThemeError::BadName("x".into()).into(), "theme"),
         ]
     }

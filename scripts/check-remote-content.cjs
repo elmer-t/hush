@@ -1,13 +1,12 @@
-// Browser check for safe mode (#255): the switch in Settings → Security, the "Safe mode off"
-// marker in the top bar, a switch that does not load the page again or lose what was typed
-// (#262), and note content that loads nothing from another host even where no policy stops it.
+// Browser check for note content (#255): it loads nothing from another host even where no
+// policy stops it. Also checks that the safe mode switch and its top-bar marker are gone (#264).
 // Needs `npm run dev` (Vite on :1420, or HUSH_DEV_URL) and Playwright:
-//   NODE_PATH=$(npm root -g) node scripts/check-safe-mode.cjs [screenshot dir]
+//   bash scripts/browser-check.sh remote-content [screenshot dir]
 // Exits 1 when a check fails.
 //
 // The dev server sends no Content-Security-Policy, so the page here is as unprotected as
 // one can be: a request that note content makes is seen. What this cannot check is the
-// policy itself (strict in both states); that is sent by the app for its own pages only
+// policy itself; that is sent by the app for its own pages only
 // and needs a built app (verify-hush on Windows).
 const { chromium } = require("playwright");
 const URL = process.env.HUSH_DEV_URL || process.env.DEV_URL || "http://127.0.0.1:1420/";
@@ -38,7 +37,7 @@ const NOTE = [
   "",
 ].join("\n");
 
-/** Runs in the page before the app. Safe mode is kept in sessionStorage so a check can load the page again in either state. */
+/** Runs in the page before the app. */
 function backend(note) {
   const bodies = { 1: note, 2: "Beta body" };
   const summary = (id) => ({ id, folder: "docs", title: id === 1 ? "Alpha" : "Beta", author: null, topic: null, rating: null, readStatus: "unread", createdAt: 1.6e12, updatedAt: 1.7e12 });
@@ -65,19 +64,7 @@ function backend(note) {
     tag_list: () => [], tag_training: () => [], model_downloads: () => [], suggestion_threshold: () => ({ model: "m", threshold: null, default: 0.8 }),
     vault_space: () => ({ fileBytes: 1e6, reclaimableBytes: 0, trashNotes: 0, trashTextBytes: 0, neededBytes: 1e6, incremental: true, worthCompacting: false }),
     third_party_notices: () => "",
-    safe_mode: () => state("check.safe", true),
-    // As the app does: turning off asks (the answer is `check.answer`); the page is not loaded again.
-    set_safe_mode: ({ on }) => {
-      const now = state("check.safe", true);
-      if (now === on) return now;
-      if (!on) {
-        log("asked");
-        if (!state("check.answer", false)) return now;
-      }
-      keep("check.safe", on);
-      log(`safe mode ${on ? "on" : "off"}`);
-      return on;
-    },
+    theme_state: () => ({ safeMode: false, themes: [], chosen: null, folder: "C:\\Users\\me\\AppData\\Roaming\\hush\\themes" }),
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback: () => 0,
@@ -121,8 +108,6 @@ async function main() {
     await page.locator("main .cm-content").waitFor();
   };
   const log = (page) => page.evaluate(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]"));
-  const marker = (page) => page.locator("header button", { hasText: "Safe mode off" });
-  const toggle = (page) => page.getByRole("switch", { name: "Safe mode" });
   const openSettings = async (page) => {
     await page.locator('header button[aria-label="Settings"]').click();
     await page.locator("#settings-security").waitFor();
@@ -158,87 +143,15 @@ async function main() {
     await ctx.close();
   }
 
-  // 2. The switch and the marker.
+  // 2. #264: no safe mode switch in Settings, and no marker in the top bar.
   for (const scheme of ["light", "dark"]) {
     const { ctx, page } = await open(scheme, 1400, "source");
     await openNote(page, "Beta");
-    check(`${scheme}: no marker while safe mode is on`, (await marker(page).count()) === 0);
+    check(`${scheme}: no safe mode marker in the top bar`, (await page.locator("header", { hasText: "Safe mode" }).count()) === 0);
     await openSettings(page);
-    check(`${scheme}: the switch is on by default`, await toggle(page).isChecked());
-    check(`${scheme}: it says what safe mode is`, await page.locator("#settings-security").getByText("Hush shows only its own code and styles.").isVisible());
-
-    // Turning off asks; "no" leaves it on.
-    await toggle(page).click();
-    await page.waitForTimeout(300);
-    check(`${scheme}: turning off asks`, (await log(page)).join() === "asked", (await log(page)).join());
-    check(`${scheme}: Cancel leaves it on`, (await toggle(page).isChecked()) && (await marker(page).count()) === 0);
-
-    // "Yes": off. The page stays loaded, still in Settings → Security, and the marker shows.
-    await page.evaluate(() => sessionStorage.setItem("check.answer", "true"));
-    await page.evaluate(() => (window.__sameDocument = true));
-    await toggle(page).click();
-    await marker(page).waitFor();
-    check(`${scheme}: the page was not loaded again for the switch`, (await page.evaluate(() => window.__sameDocument)) === true);
-    check(`${scheme}: still in Settings → Security, switch off`, (await page.locator("#settings-security").isVisible()) && !(await toggle(page).isChecked()));
-    check(`${scheme}: Settings says what off means, and the way back`, await page.locator("#settings-security").getByText("--safe-mode").isVisible());
-    check(`${scheme}: the marker shows`, await marker(page).isVisible());
-    await page.waitForTimeout(400);
-    if (SHOTS) await page.screenshot({ path: `${SHOTS}/safe-mode-off-${scheme}.png` });
-
-    // The marker leads to the switch from anywhere.
-    await page.locator('header button[aria-label="Settings"]').click();
-    await openNote(page, "Beta");
-    await marker(page).click();
-    await page.locator("#settings-security").waitFor();
-    check(`${scheme}: the marker opens Settings → Security`, await toggle(page).isVisible());
-
-    // Turning on asks nothing and applies at once.
-    await page.evaluate(() => sessionStorage.setItem("check.log", "[]"));
-    await toggle(page).click();
-    await page.waitForFunction(() => !document.querySelector("header .safe-mode-off") && document.querySelector("#settings-security"), null, { timeout: 5000 });
-    await page.waitForTimeout(300);
-    check(`${scheme}: turning on asks nothing`, (await log(page)).join() === "safe mode on", (await log(page)).join());
-    check(`${scheme}: on again, marker gone`, (await toggle(page).isChecked()) && (await marker(page).count()) === 0);
-    await ctx.close();
-  }
-
-  // 3. At the smallest window, the marker is on screen and the bar still holds its buttons.
-  for (const scheme of ["light", "dark"]) {
-    const { ctx, page } = await open(scheme, 800, "source");
-    await page.evaluate(() => sessionStorage.setItem("check.safe", "false"));
-    await page.reload();
-    await marker(page).waitFor();
-    const box = await marker(page).boundingBox();
-    const lock = await page.locator("header button", { hasText: "Lock" }).boundingBox();
-    const bar = await page.locator(".workspace > header").boundingBox();
-    check(`${scheme}, 800 px: the marker is fully on screen`, box.x >= 0 && box.x + box.width <= 800 && box.height > 10, JSON.stringify(box));
-    check(`${scheme}, 800 px: Lock is still on screen`, lock.x + lock.width <= 800, JSON.stringify(lock));
-    check(`${scheme}, 800 px: the label is on one line`, box.height < 34, String(box.height));
-    // Without the marker the bar is two rows (about 92 px) at this width; the marker adds none.
-    check(`${scheme}, 800 px: the marker adds no row to the top bar (${Math.round(bar.height)} px)`, bar.height < 100);
-    if (SHOTS) await page.screenshot({ path: `${SHOTS}/safe-mode-off-800-${scheme}.png`, clip: { x: 0, y: 0, width: 800, height: 160 } });
-    await ctx.close();
-  }
-
-  // 4. Switching with text just typed loses nothing: the page, and the editor in it, stay.
-  {
-    const { ctx, page } = await open("light", 1400, "source");
-    await openNote(page, "Beta");
-    await page.evaluate(() => sessionStorage.setItem("check.answer", "true"));
-    await page.locator("main .cm-content").click();
-    await page.keyboard.press("Control+End");
-    await page.keyboard.type(" TYPED-JUST-NOW");
-    await page.evaluate(() => (window.__sameDocument = true));
-    // No wait for the autosave: straight to Settings and the switch.
-    await openSettings(page);
-    await toggle(page).click();
-    await marker(page).waitFor();
-    check("the page was not loaded again", (await page.evaluate(() => window.__sameDocument)) === true);
-    await page.locator('header button[aria-label="Settings"]').click();
-    await openNote(page, "Beta");
-    check("the editor still shows the typed text", /TYPED-JUST-NOW/.test(await page.locator("main .cm-content").textContent()));
-    await page.waitForTimeout(1500);
-    check("the saved note has the typed text", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("check.body.2") ?? '""'))).endsWith("TYPED-JUST-NOW"));
+    check(`${scheme}: no Safe mode switch in Settings`, (await page.getByRole("switch", { name: "Safe mode" }).count()) === 0);
+    check(`${scheme}: Settings → Security has no Safe mode card`, (await page.locator("#settings-security h3", { hasText: "Safe mode" }).count()) === 0);
+    check(`${scheme}: the theme section names the way back`, await page.locator("#settings-general").getByText("--safe-mode").first().isVisible());
     await ctx.close();
   }
 
