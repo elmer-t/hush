@@ -34,6 +34,12 @@ pub struct AppConfig {
     /// the page has loaded (#239). The theme choice itself lives in the webview's storage.
     #[serde(default)]
     pub window_dark: Option<bool>,
+    /// Safe mode is off (#255): features that load user-supplied styles into the window
+    /// are available, and the page's policy allows remote styles, images and fonts.
+    /// Stored as "off" so that a missing key, as in a config written by an older Hush,
+    /// means on. Per device: a vault must not be able to open this gate.
+    #[serde(default)]
+    pub safe_mode_off: bool,
 }
 
 impl AppConfig {

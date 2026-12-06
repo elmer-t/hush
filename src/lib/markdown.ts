@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import DOMPurify from "dompurify";
+import { refuseRemoteContent } from "$lib/remoteContent";
 import { highlightDelimiter } from "$lib/highlightMark";
 import { parseSubSuper } from "$lib/subSuper";
 import { parseWikilink } from "$lib/wikilink";
@@ -94,7 +95,15 @@ export function stripFrontmatter(body: string): string {
   return body.replace(FRONTMATTER, "");
 }
 
+let refusesRemote = false;
+
 export function renderMarkdown(body: string): string {
+  // On first use, not at import: without a DOM (the unit tests) there is nothing to hook.
+  // A note's image may only come from inside the app, with safe mode on or off (#255).
+  if (!refusesRemote && typeof DOMPurify.addHook === "function") {
+    refuseRemoteContent(DOMPurify);
+    refusesRemote = true;
+  }
   return DOMPurify.sanitize(md.render(stripFrontmatter(body)), {
     FORBID_TAGS: ["style", "form", "input", "button"],
     FORBID_ATTR: ["style"],

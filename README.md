@@ -84,6 +84,18 @@ The vault protects the file at rest: it is a SQLCipher database, with the key de
 
 Found a vulnerability? Please report it privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
+### Safe mode
+
+Settings → Security has a **Safe mode** switch, on by default. While it is on, Hush shows only the code and styles it shipped with and loads nothing from the internet for them. Turning it off (after a warning) makes features available that load styles of your own. What is gated, and why, is in `docs/decisions.md` under *Safe mode*.
+
+If Hush has become unusable with safe mode off, start it once with `--safe-mode`:
+
+```
+hush.exe --safe-mode
+```
+
+That turns safe mode back on before the window opens.
+
 ## Third-party notices
 
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) holds the licences of everything Hush ships: Rust crates, the npm packages in the bundle, and the native libraries, fonts and model. It goes into the installer and shows under Settings → About. After changing dependencies, regenerate it:

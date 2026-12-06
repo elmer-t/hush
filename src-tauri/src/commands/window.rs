@@ -1,6 +1,9 @@
 //! Showing the main window on start (#239).
 //!
-//! The window is created hidden (`visible: false` in `tauri.conf.json`), so the
+//! The window is built here in code, not from `app.windows` in `tauri.conf.json`, so its
+//! pages can get the Content-Security-Policy of the moment (safe mode, #255).
+//!
+//! The window is created hidden, so the
 //! window-state plugin restores its size and position before anyone sees it. The
 //! frontend calls `window_ready` once its first render is in the DOM. Until the page
 //! paints, the window shows its background colour, which is set here to the theme's.
@@ -13,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, State, Theme, WebviewWindow};
+use std::path::PathBuf;
+
+use tauri::{App, AppHandle, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use super::Result;
 use crate::config::Config;
@@ -25,6 +30,22 @@ const SHOW_FALLBACK: Duration = Duration::from_secs(3);
 /// `--bg` in `src/app.css`, light and dark; a test keeps them equal.
 const BG_LIGHT: (u8, u8, u8) = (0xf6, 0xf6, 0xf3);
 const BG_DARK: (u8, u8, u8) = (0x11, 0x13, 0x12);
+
+pub const MAIN_WINDOW: &str = "main";
+
+/// Builds the main window: hidden until the page has rendered (#239), no native file
+/// drop (the page handles drags itself), and with safe mode's policy applied to each
+/// page it loads. `config_path` is read on every page load.
+pub fn build(app: &App, config_path: PathBuf) -> tauri::Result<WebviewWindow> {
+    WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::default())
+        .title("Hush")
+        .visible(false)
+        .disable_drag_drop_handler()
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(800.0, 500.0)
+        .on_web_resource_request(move |_request, response| crate::safe_mode::apply_policy(&config_path, response))
+        .build()
+}
 
 /// Whether the main window has been shown since the app started.
 #[derive(Default)]
@@ -49,7 +70,7 @@ fn show_once(app: &AppHandle) {
     if !app.state::<StartupWindow>().claim() {
         return;
     }
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -58,7 +79,7 @@ fn show_once(app: &AppHandle) {
 /// Called in `setup`, while the window is still hidden: gives it the background of the
 /// scheme the last run ended in (the OS scheme on a first start), and starts the fallback.
 pub fn prepare(app: &AppHandle, stored_dark: Option<bool>) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let dark = stored_dark.unwrap_or_else(|| matches!(window.theme(), Ok(Theme::Dark)));
         let _ = window.set_background_color(Some(background(dark)));
     }

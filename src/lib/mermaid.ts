@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { refuseRemoteContent } from "$lib/remoteContent";
 import type { Mermaid, MermaidConfig } from "mermaid";
 import { currentScheme } from "$lib/theme";
 
@@ -116,7 +117,11 @@ function load(): Promise<Mermaid> {
  * still go; labels in `foreignObject` stay.
  */
 function sanitizeSvg(svg: string): string {
-  purifier ??= DOMPurify(window);
+  if (!purifier) {
+    purifier = DOMPurify(window);
+    // Labels may carry <img>, and `classDef` text CSS: neither loads from outside the app (#255).
+    refuseRemoteContent(purifier);
+  }
   return purifier.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true, html: true },
     ADD_TAGS: ["style", "foreignObject"],

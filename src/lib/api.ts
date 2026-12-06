@@ -306,6 +306,14 @@ export const api = {
   setAutoLockMinutes: (minutes: number) => invoke<void>("set_auto_lock_minutes", { minutes }),
   changePassphrase: (current: string, next: string) => invoke<void>("change_passphrase", { current, new: next }),
   /** Whether SQLCipher wipes the memory it frees: saved for this computer, and in effect now. */
+  /** Whether safe mode is on (#255): only Hush's own code and styles are shown. */
+  safeMode: () => invoke<boolean>("safe_mode"),
+  /**
+   * Turns safe mode on or off; resolves to whether it is on afterwards. Turning it off asks
+   * in a native dialog first. After a change the app reloads the page, so save pending
+   * edits before calling.
+   */
+  setSafeMode: (on: boolean) => invoke<boolean>("set_safe_mode", { on }),
   memorySecurity: () => invoke<MemorySecurity>("memory_security"),
   /** Saves the choice for this computer; it takes effect when Hush next starts. */
   setMemorySecurity: (on: boolean) => invoke<MemorySecurity>("set_memory_security", { on }),
