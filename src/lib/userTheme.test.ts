@@ -12,20 +12,16 @@ vi.mock("$lib/api", () => ({
   api: {
     themeState: async () => state,
     readTheme: async (name: string) => {
-      if (state.safeMode) throw new Error("safe mode is on");
       if (!(name in files)) throw new Error(`the theme “${name}” is not in the themes folder`);
       return files[name];
     },
     keepTheme: async (name: string | null) => {
       await storing;
       kept.push(name);
-      state = { ...state, chosen: name, paused: false };
+      state = { ...state, chosen: name };
     },
   },
 }));
-// The switch of safe mode: the module listens to it, and a test plays the switch.
-let safeModeSwitched: (on: boolean) => void = () => {};
-vi.mock("$lib/safeMode", () => ({ onSafeModeChange: (listener: (on: boolean) => void) => ((safeModeSwitched = listener), () => {}) }));
 const themeChanged = vi.fn();
 vi.mock("$lib/theme", () => ({ themeChanged: () => themeChanged() }));
 
@@ -50,7 +46,7 @@ beforeEach(() => {
     head: { append: (el: FakeStyle) => void head.push(el) },
   });
   files = { "night.css": ":root { --bg: black; }", "day.css": ":root { --bg: white; }" };
-  state = { safeMode: false, themes: ["day.css", "night.css"], chosen: null, paused: false, folder: "/config/themes" };
+  state = { safeMode: false, themes: ["day.css", "night.css"], chosen: null, folder: "/config/themes" };
   kept.length = 0;
   storing = Promise.resolve();
   themeChanged.mockClear();
@@ -105,19 +101,22 @@ describe("at the start of the app", () => {
     expect(themeChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("applies nothing while safe mode is on, whatever is stored", async () => {
-    state = { ...state, safeMode: true, chosen: "night.css", themes: [] };
+  it("applies nothing in a run started with --safe-mode, and keeps the stored choice (#264)", async () => {
+    state = { ...state, safeMode: true, chosen: "night.css" };
     await startUserTheme();
     expect(style()).toBeUndefined();
     expect(userTheme.applied).toBeNull();
     expect(themeChanged).not.toHaveBeenCalled();
+    expect(kept).toEqual([]);
   });
 
-  it("does not bring back a paused theme by itself", async () => {
-    state = { ...state, chosen: "night.css", paused: true };
+  it("lets the user choose a theme in a run started with --safe-mode (#264)", async () => {
+    state = { ...state, safeMode: true, chosen: "night.css" };
     await startUserTheme();
-    expect(style()).toBeUndefined();
-    expect(kept).toEqual([]);
+    await tryTheme("day.css");
+    expect(style()?.textContent).toBe(files["day.css"]);
+    await keepTheme();
+    expect(kept).toEqual(["day.css"]);
   });
 
   it("falls back to no theme, with a notice, when the file is gone", async () => {
@@ -278,33 +277,5 @@ describe("no theme", () => {
     expect(userTheme.trial).toBeNull();
     vi.advanceTimersByTime(KEEP_SECONDS * 2000);
     expect(kept).toEqual([null]);
-  });
-});
-
-describe("safe mode going on", () => {
-  it("removes the theme at once and keeps the stored choice", async () => {
-    state.chosen = "night.css";
-    await startUserTheme();
-    expect(style()).toBeDefined();
-    safeModeSwitched(true);
-    expect(style()).toBeUndefined();
-    expect(userTheme.applied).toBeNull();
-    expect(kept).toEqual([]);
-  });
-
-  it("ends a trial without keeping it", async () => {
-    await tryTheme("night.css");
-    safeModeSwitched(true);
-    expect(style()).toBeUndefined();
-    vi.advanceTimersByTime(KEEP_SECONDS * 2000);
-    expect(userTheme.trial).toBeNull();
-    expect(kept).toEqual([]);
-  });
-
-  it("going off applies nothing by itself", async () => {
-    state.chosen = "night.css";
-    safeModeSwitched(false);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(style()).toBeUndefined();
   });
 });

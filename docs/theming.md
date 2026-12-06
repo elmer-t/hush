@@ -9,17 +9,15 @@ To load a stylesheet of your own, see [Writing a theme](#writing-a-theme) (custo
 A theme is one `.css` file. It can change anything CSS can reach: colours, fonts, sizes,
 spacing, layout.
 
-1. **Turn safe mode off** in Settings → Security. Hush explains the risks first. With safe
-   mode on, no theme is read or applied.
-2. **Put the file in the themes folder**: `themes` beside Hush's `config.json`
+1. **Put the file in the themes folder**: `themes` beside Hush's `config.json`
    (`%APPDATA%\<Hush's folder>\themes` on Windows). Settings → General → Theme shows the
    path and has **Open themes folder**. **Create starter theme** writes `starter.css` there:
    every token below with its built-in value, light and dark, each commented out. As
    written it changes nothing.
-3. **Choose it** under Settings → General → Theme → Custom theme. Hush applies it and asks
+2. **Choose it** under Settings → General → Theme → Custom theme. Hush applies it and asks
    **Keep this theme?** Answer within 15 seconds, or the theme is removed again: a theme
    that hides the question, or everything, undoes itself.
-4. After editing the file, press **Reload**. The theme goes on trial again.
+3. After editing the file, press **Reload**. The theme goes on trial again.
 
 Rules for the file:
 
@@ -66,8 +64,7 @@ also write `data:` URLs yourself.
 
 ### Nothing is loaded from the internet
 
-Hush loads no remote stylesheet, image or font for a theme, with safe mode on or off: the
-page's policy blocks it. A rule such as `@import "https://fonts.example/css"` or
+Hush loads no remote stylesheet, image or font for a theme: the page's policy blocks it. A rule such as `@import "https://fonts.example/css"` or
 `url(https://…)` does nothing. When you choose a theme that has such URLs, the question
 names the hosts so you know what to bring along as files. That is a search of the text,
 which misses URLs written with CSS escapes; those are not loaded either. Scripts, `fetch`
@@ -76,14 +73,14 @@ and frames are blocked as well.
 What a theme can still do is hide or imitate parts of Hush, warnings included. Use only
 themes you wrote or have read.
 
-Where a theme does not apply: the native title bar and dialogs, and anywhere while safe
-mode is on. It does apply on the Unlock screen.
+Where a theme does not apply: the native title bar and dialogs, and a run started as
+`hush.exe --safe-mode`. It does apply on the Unlock screen.
 
 **Getting out of a broken theme:** wait 15 seconds if you have not kept it. If you have,
-choose None under Custom theme, or turn safe mode on. If the window is unusable, start Hush
-as `hush.exe --safe-mode`: it starts without the theme. The theme stays chosen but is not applied
-again until you choose and keep it once more. Deleting the file works too: Hush then starts
-without a theme and says so.
+choose None under Custom theme. If the window is unusable, start Hush as
+`hush.exe --safe-mode`: that run starts without the theme. The theme stays chosen, and
+Settings says it was skipped; choose None there to stop using it, or the next normal start
+applies it again. Deleting the file works too: Hush then starts without a theme and says so.
 
 ## How a stylesheet wins
 

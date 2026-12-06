@@ -103,7 +103,7 @@ function notePurifier(): Pick<typeof DOMPurify, "sanitize"> {
   if (purifier) return purifier;
   if (typeof window === "undefined" || typeof DOMPurify !== "function") return DOMPurify;
   const own = DOMPurify(window);
-  // A note's image may only come from inside the app, with safe mode on or off (#255).
+  // A note's image may only come from inside the app (#255).
   refuseRemoteContent(own);
   return (purifier = own);
 }

@@ -36,7 +36,7 @@ pub const MAIN_WINDOW: &str = "main";
 
 /// Builds the main window: hidden until the page has rendered (#239) and no native file
 /// drop (the page handles drags itself). Its pages get the policy of `tauri.conf.json`
-/// as it is, whatever safe mode says (#262).
+/// as it is (#262).
 pub fn build(app: &App) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::default())
         .title("Hush")

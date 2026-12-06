@@ -84,21 +84,19 @@ The vault protects the file at rest: it is a SQLCipher database, with the key de
 
 Found a vulnerability? Please report it privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
+### Custom themes
+
+Settings → General → Theme can load a theme: a `.css` file of your own that restyles Hush. `docs/theming.md` says where the files go, what a theme can change, how it brings its own fonts and images (nothing is loaded from the internet), and how to get out of a broken one. A theme cannot make Hush go online, but it can hide or imitate parts of Hush, so use only themes you wrote or have read.
+
 ### Safe mode
 
-Settings → Security has a **Safe mode** switch, on by default. While it is on, Hush shows only the code and styles it shipped with. Turning it off (after a warning) makes features available that load styles of your own. Those styles cannot make Hush go online: content from the internet is not loaded for them, with safe mode on or off. What is gated, and why, is in `docs/decisions.md` under *Safe mode*.
-
-If Hush has become unusable with safe mode off, start it once with `--safe-mode`:
+If a custom theme has made Hush unusable, start it once with `--safe-mode`:
 
 ```
 hush.exe --safe-mode
 ```
 
-That turns safe mode back on before the window opens.
-
-### Custom themes
-
-With safe mode off, Settings → General → Theme can load a theme: a `.css` file of your own that restyles Hush. `docs/theming.md` says where the files go, what a theme can change, how it brings its own fonts and images (nothing is loaded from the internet), and how to get out of a broken one. A theme can load content from the internet and can then see what is on screen, so use only themes you wrote or have read.
+Hush then starts without the theme, for that run only. Choose None under Settings → General → Theme → Custom theme to stop using it.
 
 ## Third-party notices
 

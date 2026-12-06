@@ -1,8 +1,8 @@
 //! Custom themes (#256): style files of the user's own, in `themes/` beside
 //! `config.json`. Per device and outside any vault, so a vault someone hands you
-//! cannot restyle your Hush. Available only while safe mode is off
-//! ([`crate::safe_mode`]): the methods on [`Config`] below are the only way in for
-//! commands, and none of them reads or writes the folder while safe mode is on.
+//! cannot restyle your Hush. The methods on [`Config`] below are the only way in for
+//! commands. A run started with `--safe-mode` does not apply the stored theme
+//! ([`crate::safe_mode`], #264); the user can still choose one in that run.
 //!
 //! The page gets a theme's text through `read_theme` and no file access of its own.
 //! Fonts and images the theme names in the folder are put into that text
@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::safe_mode::SafeModeOn;
 use crate::theme_files;
 
 /// The folder's name, beside `config.json`.
@@ -55,23 +54,19 @@ pub enum ThemeError {
     /// The folder or a file in it could not be read or written.
     #[error("could not use the themes folder: {0}")]
     Io(#[from] io::Error),
-    /// Themes are a gated feature (#255).
-    #[error(transparent)]
-    SafeModeOn(#[from] SafeModeOn),
 }
 
 /// What Settings → General → Theme shows.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeState {
-    /// Custom themes are off while this is true.
+    /// This run was started with `--safe-mode`: the stored theme is not applied at the
+    /// start (#264).
     pub safe_mode: bool,
-    /// The theme files, by name. Empty while safe mode is on: the folder is not read then.
+    /// The theme files, by name.
     pub themes: Vec<String>,
     /// The stored choice.
     pub chosen: Option<String>,
-    /// The choice is not applied until the user has tried and kept it again.
-    pub paused: bool,
     /// Where the files go, for the user to read.
     pub folder: String,
 }
@@ -84,48 +79,38 @@ impl Config {
 
     /// The state for Settings. A folder that cannot be read lists no themes.
     pub fn theme_state(&self) -> ThemeState {
-        let safe_mode = self.safe_mode();
         let dir = self.themes();
-        let config = self.get();
         ThemeState {
-            safe_mode,
-            themes: if safe_mode { Vec::new() } else { list(&dir).unwrap_or_default() },
-            chosen: config.custom_theme,
-            paused: config.custom_theme_paused,
+            safe_mode: self.theme_skipped(),
+            themes: list(&dir).unwrap_or_default(),
+            chosen: self.get().custom_theme,
             folder: dir.to_string_lossy().into_owned(),
         }
     }
 
-    /// The text of theme `name`. Refused while safe mode is on.
+    /// The text of theme `name`.
     pub fn read_theme(&self, name: &str) -> Result<String, ThemeError> {
-        self.require_unsafe()?;
         read(&self.themes(), name)
     }
 
     /// Stores `name` as the theme in use, after the user kept it; `None` stores that
-    /// there is none, which is allowed with safe mode on as well.
+    /// there is none.
     pub fn keep_theme(&self, name: Option<&str>) -> Result<(), ThemeError> {
         if let Some(name) = name {
             // Only a theme that can be read now is kept.
             self.read_theme(name)?;
         }
-        self.update(|c| {
-            c.custom_theme = name.map(str::to_string);
-            c.custom_theme_paused = false;
-        })?;
+        self.update(|c| c.custom_theme = name.map(str::to_string))?;
         Ok(())
     }
 
-    /// Writes the starter theme and returns its name. Refused while safe mode is on.
+    /// Writes the starter theme and returns its name.
     pub fn create_starter_theme(&self) -> Result<String, ThemeError> {
-        self.require_unsafe()?;
         create_starter(&self.themes())
     }
 
     /// The themes folder, made if it was not there, for opening in the file manager.
-    /// Refused while safe mode is on.
     pub fn themes_folder(&self) -> Result<PathBuf, ThemeError> {
-        self.require_unsafe()?;
         let dir = self.themes();
         fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -294,35 +279,20 @@ mod tests {
         (root, dir)
     }
 
-    fn config(off: bool) -> (tempfile::TempDir, Config, PathBuf) {
+    fn config() -> (tempfile::TempDir, Config, PathBuf) {
         let (root, dir) = themes();
         let config = Config::new(root.path().join("config.json"));
-        config.update(|c| c.safe_mode_off = off).unwrap();
         fs::write(dir.join("night.css"), ":root { --bg: black; }").unwrap();
         (root, config, dir)
     }
 
     #[test]
-    fn with_safe_mode_on_everything_about_themes_is_refused() {
-        let (_root, config, dir) = config(false);
-        assert!(matches!(config.read_theme("night.css"), Err(ThemeError::SafeModeOn(_))));
-        assert!(matches!(config.keep_theme(Some("night.css")), Err(ThemeError::SafeModeOn(_))));
-        assert!(matches!(config.create_starter_theme(), Err(ThemeError::SafeModeOn(_))));
-        assert!(matches!(config.themes_folder(), Err(ThemeError::SafeModeOn(_))));
-        assert!(!dir.join("starter.css").exists());
-        let state = config.theme_state();
-        assert!(state.safe_mode && state.themes.is_empty() && state.chosen.is_none());
-        // A config that cannot be read means safe mode on.
-        fs::write(config.path(), "{not json").unwrap();
-        assert!(matches!(config.read_theme("night.css"), Err(ThemeError::SafeModeOn(_))));
-    }
-
-    #[test]
-    fn with_safe_mode_off_a_theme_is_read_kept_and_dropped() {
-        let (_root, config, dir) = config(true);
+    fn a_theme_is_read_kept_and_dropped() {
+        let (_root, config, dir) = config();
         assert_eq!(config.read_theme("night.css").unwrap(), ":root { --bg: black; }");
         assert_eq!(config.theme_state().themes, ["night.css"]);
         assert_eq!(config.theme_state().folder, dir.to_string_lossy());
+        assert!(!config.theme_state().safe_mode);
 
         config.keep_theme(Some("night.css")).unwrap();
         assert_eq!(config.theme_state().chosen.as_deref(), Some("night.css"));
@@ -331,28 +301,26 @@ mod tests {
         assert!(matches!(config.keep_theme(Some("../config.json")), Err(ThemeError::BadName(_))));
         assert_eq!(config.get().custom_theme.as_deref(), Some("night.css"));
 
-        // Keeping it again lifts a pause.
-        config.update(|c| c.custom_theme_paused = true).unwrap();
-        assert!(config.theme_state().paused);
-        config.keep_theme(Some("night.css")).unwrap();
-        assert!(!config.theme_state().paused);
-
         config.keep_theme(None).unwrap();
         assert_eq!(config.get().custom_theme, None);
         assert_eq!(config.create_starter_theme().unwrap(), "starter.css");
         assert_eq!(config.themes_folder().unwrap(), dir);
     }
 
+    /// #264: a run started with `--safe-mode` says so, and keeps the stored choice. The
+    /// themes stay available, so the user can choose None or another theme in that run.
     #[test]
-    fn dropping_the_theme_works_with_safe_mode_on() {
-        let (_root, config, _dir) = config(true);
+    fn a_safe_mode_run_says_so_and_keeps_the_choice() {
+        let (_root, config, _dir) = config();
         config.keep_theme(Some("night.css")).unwrap();
-        config.update(|c| c.set_safe_mode(true)).unwrap();
+        crate::safe_mode::apply_start_argument(&config, ["hush", "--safe-mode"]);
         let state = config.theme_state();
-        assert_eq!((state.chosen.as_deref(), state.paused), (Some("night.css"), true));
+        assert!(state.safe_mode);
+        assert_eq!(state.chosen.as_deref(), Some("night.css"));
+        assert_eq!(state.themes, ["night.css"]);
+        assert_eq!(config.read_theme("night.css").unwrap(), ":root { --bg: black; }");
         config.keep_theme(None).unwrap();
-        let c = config.get();
-        assert_eq!((c.custom_theme, c.custom_theme_paused), (None, false));
+        assert_eq!(config.get().custom_theme, None);
     }
 
     #[test]

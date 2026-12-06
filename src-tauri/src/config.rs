@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 const MAX_RECENT: usize = 10;
+/// Written by Hush before #264, when safe mode could pause the chosen theme.
+const LEGACY_THEME_PAUSED: &str = "custom_theme_paused";
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -39,29 +41,30 @@ pub struct AppConfig {
     /// purpose (#254): a theme can give the page a background other than the built-in two.
     #[serde(default)]
     pub window_bg: Option<String>,
-    /// Safe mode is off (#255): features that load user-supplied styles into the window
-    /// are available, and the page's policy allows remote styles, images and fonts.
-    /// Stored as "off" so that a missing key, as in a config written by an older Hush,
-    /// means on. Per device: a vault must not be able to open this gate.
-    #[serde(default)]
-    pub safe_mode_off: bool,
     /// The custom theme in use (#256): the name of a file in `themes/` beside this
-    /// config. A file name only, never a path. Per device, for the same reason.
+    /// config. A file name only, never a path. Per device, so a vault someone hands you
+    /// cannot restyle your Hush. Applied whenever it is set, unless the run was started
+    /// with `--safe-mode` (#264).
     #[serde(default)]
     pub custom_theme: Option<String>,
-    /// Safe mode went on while `custom_theme` was chosen: the choice is kept, but the
-    /// theme is not applied again until the user has tried and kept it once more.
-    #[serde(default)]
-    pub custom_theme_paused: bool,
 }
 
 impl AppConfig {
     /// Loads the config; a missing or unreadable file gives the default.
+    ///
+    /// Keys an older Hush wrote and this one no longer has are dropped at the next save.
+    /// One of them still counts (#264): `custom_theme_paused: true` meant the chosen theme
+    /// was not applied until the user chose it again, so such a choice loads as no theme.
     pub fn load(path: &Path) -> Self {
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let Some(value) = fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else {
+            return Self::default();
+        };
+        let paused = value.get(LEGACY_THEME_PAUSED) == Some(&serde_json::Value::Bool(true));
+        let mut config: Self = serde_json::from_value(value).unwrap_or_default();
+        if paused {
+            config.custom_theme = None;
+        }
+        config
     }
 
     /// Writes to a temp file first so a crash never leaves a half-written config.
@@ -102,24 +105,24 @@ pub struct Config {
     path: PathBuf,
     /// Serialises updates within this process; the file lock does so across processes.
     writing: Mutex<()>,
-    /// Safe mode held on for this run, whatever the file says (#255): set when
-    /// `--safe-mode` was given and the file could not be written.
-    safe_mode_forced: AtomicBool,
+    /// This run was started with `--safe-mode`: the custom theme is not applied (#264).
+    /// Held here, never in the file, so it ends with the run.
+    theme_skipped: AtomicBool,
 }
 
 impl Config {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, writing: Mutex::new(()), safe_mode_forced: AtomicBool::new(false) }
+        Self { path, writing: Mutex::new(()), theme_skipped: AtomicBool::new(false) }
     }
 
-    /// Holds safe mode on until the app exits, without touching the file.
-    pub fn force_safe_mode(&self) {
-        self.safe_mode_forced.store(true, Ordering::SeqCst);
+    /// Skips the custom theme until the app exits, without touching the file.
+    pub fn skip_theme_this_run(&self) {
+        self.theme_skipped.store(true, Ordering::SeqCst);
     }
 
-    /// Whether [`Config::force_safe_mode`] was called in this run.
-    pub fn safe_mode_forced(&self) -> bool {
-        self.safe_mode_forced.load(Ordering::SeqCst)
+    /// Whether this run was started with `--safe-mode`.
+    pub fn theme_skipped(&self) -> bool {
+        self.theme_skipped.load(Ordering::SeqCst)
     }
 
     /// Where the config file is.
@@ -189,6 +192,30 @@ mod tests {
 
         fs::write(&path, "{ not json").unwrap();
         assert_eq!(AppConfig::load(&path), AppConfig::default());
+    }
+
+    /// #264: a config written while safe mode was a switch still loads, and loses the old
+    /// keys at the next save. A paused theme stays off.
+    #[test]
+    fn a_config_with_the_old_safe_mode_keys_loads_and_a_paused_theme_stays_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for (text, theme) in [
+            (r#"{"index_all_cores":true,"safe_mode_off":true,"custom_theme":"night.css","custom_theme_paused":false}"#, Some("night.css")),
+            (r#"{"index_all_cores":true,"safe_mode_off":false,"custom_theme":"night.css","custom_theme_paused":true}"#, None),
+            (r#"{"index_all_cores":true,"safe_mode_off":true,"custom_theme":"night.css","custom_theme_paused":true}"#, None),
+            (r#"{"index_all_cores":true,"custom_theme":"night.css","custom_theme_paused":"yes"}"#, Some("night.css")),
+            (r#"{"index_all_cores":true,"safe_mode_off":false}"#, None),
+        ] {
+            fs::write(&path, text).unwrap();
+            let config = AppConfig::load(&path);
+            assert!(config.index_all_cores, "{text}");
+            assert_eq!(config.custom_theme.as_deref(), theme, "{text}");
+            Config::new(path.clone()).update(|_| {}).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            assert!(!saved.contains("safe_mode_off") && !saved.contains("custom_theme_paused"), "{saved}");
+            assert_eq!(AppConfig::load(&path).custom_theme.as_deref(), theme, "{text}");
+        }
     }
 
     #[test]

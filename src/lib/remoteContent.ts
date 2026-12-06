@@ -1,8 +1,7 @@
-// Note content never loads anything from outside the app (#255). Until safe mode could be
-// turned off, the Content-Security-Policy alone stopped a note from doing so; with safe
-// mode off the policy lets styles, images and fonts in from `https:`, for custom themes.
-// So what a note renders is checked here as well, in both states: an imported note must
-// not be able to load a tracking image. Used as DOMPurify hooks by `markdown.ts` (images)
+// Note content never loads anything from outside the app (#255). The Content-Security-Policy
+// stops it; this is a second barrier, added while the policy could be relaxed for custom
+// themes (#255) and kept after it became strict again (#262): an imported note must not be
+// able to load a tracking image. Used as DOMPurify hooks by `markdown.ts` (images)
 // and `mermaid.ts` (diagram labels and diagram styles).
 import type { DOMPurify } from "dompurify";
 

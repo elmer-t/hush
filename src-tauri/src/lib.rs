@@ -57,7 +57,8 @@ pub fn run() {
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
             let config = Config::new(config_path.clone());
-            // `hush --safe-mode`: the way back in when custom styles made the window unusable (#255).
+            // `hush --safe-mode`: this run skips the custom theme, the way back in when a theme
+            // made the window unusable (#255, #264).
             safe_mode::apply_start_argument(&config, std::env::args());
             let (all_cores, gpu_off, window_dark, window_bg) = {
                 let c = config.get();
@@ -131,8 +132,6 @@ pub fn run() {
             commands::vault::auto_lock_minutes,
             commands::vault::set_auto_lock_minutes,
             commands::vault::change_passphrase,
-            commands::safe_mode::safe_mode,
-            commands::safe_mode::set_safe_mode,
             commands::themes::theme_state,
             commands::themes::read_theme,
             commands::themes::keep_theme,
