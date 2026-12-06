@@ -10,6 +10,19 @@ export type RecentVault = { path: string; name: string; exists: boolean };
 export type LockReason = "manual" | "idle";
 /** Memory wiping: `on` is the saved choice, `active` what this run of Hush started with; they differ until a restart. */
 export type MemorySecurity = { on: boolean; active: boolean };
+/** Custom themes as Settings → General → Theme shows them (#256). */
+export type ThemeState = {
+  /** Custom themes are off while this is true. */
+  safeMode: boolean;
+  /** Theme files, by name; empty while safe mode is on. */
+  themes: string[];
+  /** The stored choice. */
+  chosen: string | null;
+  /** The choice is not applied until it has been tried and kept again. */
+  paused: boolean;
+  /** Where the files go. */
+  folder: string;
+};
 
 export type NoteSummary = {
   id: number;
@@ -313,6 +326,14 @@ export const api = {
    * edits before calling.
    */
   setSafeMode: (on: boolean) => invoke<boolean>("set_safe_mode", { on }),
+  themeState: () => invoke<ThemeState>("theme_state"),
+  /** The text of a theme file, by name. Refused (`safeModeOn`) while safe mode is on. */
+  readTheme: (name: string) => invoke<string>("read_theme", { name }),
+  /** Stores the theme the user kept; `null` stores that there is none. */
+  keepTheme: (name: string | null) => invoke<void>("keep_theme", { name }),
+  /** Writes a starter theme into the themes folder and resolves to its file name. */
+  createStarterTheme: () => invoke<string>("create_starter_theme"),
+  openThemesFolder: () => invoke<void>("open_themes_folder"),
   /** Whether SQLCipher wipes the memory it frees: saved for this computer, and in effect now. */
   memorySecurity: () => invoke<MemorySecurity>("memory_security"),
   /** Saves the choice for this computer; it takes effect when Hush next starts. */

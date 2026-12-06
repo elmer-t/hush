@@ -16,7 +16,7 @@ shift
 check="scripts/check-$name.cjs"
 [ -f "$check" ] || { echo "no $check; checks: $(ls scripts/check-*.cjs | sed 's|scripts/check-||; s|\.cjs||' | tr '\n' ' ')" >&2; exit 2; }
 
-url="${HUSH_DEV_URL:-http://localhost:1420}"
+url="${HUSH_DEV_URL:-http://127.0.0.1:1420}"
 if ! curl -sf -o /dev/null "$url"; then
   log="${TMPDIR:-/tmp}/hush-dev.log"
   echo "== no dev server at $url: starting one (log: $log)"

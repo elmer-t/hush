@@ -96,6 +96,10 @@ hush.exe --safe-mode
 
 That turns safe mode back on before the window opens.
 
+### Custom themes
+
+With safe mode off, Settings → General → Theme can load a theme: a `.css` file of your own that restyles Hush. `docs/theming.md` says where the files go, what a theme can change and load, and how to get out of a broken one. A theme can load content from the internet and can then see what is on screen, so use only themes you wrote or have read.
+
 ## Third-party notices
 
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) holds the licences of everything Hush ships: Rust crates, the npm packages in the bundle, and the native libraries, fonts and model. It goes into the installer and shows under Settings → About. After changing dependencies, regenerate it:

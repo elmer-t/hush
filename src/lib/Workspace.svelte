@@ -54,6 +54,8 @@
   } from "$lib/navHistory";
   import { flushGraphSettings, persistGraphSettings, restoreGraphScope } from "$lib/graph/settings.svelte";
   import { returnsToSecurity, SECURITY_SECTION } from "$lib/safeMode";
+  import ThemeKeep from "$lib/ThemeKeep.svelte";
+  import { startUserTheme, stopUserTheme } from "$lib/userTheme.svelte";
   import RelatedNotes from "$lib/RelatedNotes.svelte";
   import ContextMenu, { type MenuItem } from "$lib/ContextMenu.svelte";
   import ResizeHandle from "$lib/ResizeHandle.svelte";
@@ -284,6 +286,8 @@
     // Only a plain "no": anything else (a mocked backend in the browser checks) shows no marker.
     void api.safeMode().then((on) => (safeModeOff = on === false), () => {});
     if (returnsToSecurity()) void openSecuritySettings();
+    // The custom theme belongs to the workspace only (#256): the Unlock screen never has it.
+    void startUserTheme();
     void loadAutoLock();
     void loadTrashCount();
     // "Reopen notes where you left off" (#242); the vault already leaves the positions out when it is off.
@@ -295,6 +299,7 @@
     return () => {
       clearInterval(ticker);
       void unlisten.then((stop) => stop());
+      stopUserTheme();
     };
   });
 
@@ -1097,6 +1102,8 @@
 {#if linkMenu}
   <ContextMenu {...linkMenu} onclose={() => (linkMenu = null)} />
 {/if}
+
+<ThemeKeep />
 
 <style>
   /* --left, --right and --activity are set from the script (stored sizes, hidden columns). */
