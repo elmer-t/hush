@@ -5,6 +5,8 @@
 //! commands, and none of them reads or writes the folder while safe mode is on.
 //!
 //! The page gets a theme's text through `read_theme` and no file access of its own.
+//! Fonts and images the theme names in the folder are put into that text
+//! ([`crate::theme_files`]); the page's policy loads nothing else, from anywhere.
 
 use std::fs;
 use std::io;
@@ -14,11 +16,14 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::safe_mode::SafeModeOn;
+use crate::theme_files;
 
 /// The folder's name, beside `config.json`.
 pub const FOLDER: &str = "themes";
-/// The largest theme that is read. A stylesheet beyond this is a mistake or an attack.
-pub const MAX_BYTES: u64 = 1024 * 1024;
+/// The largest theme the page is given, counted with its fonts and images embedded
+/// (#262): a font family in four weights is 1 to 2 MB as base64. Beyond this it is a
+/// mistake or an attack.
+pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
 /// What a theme file's name ends with, in any case.
 const EXTENSION: &str = ".css";
 /// The starter theme's name, without the extension.
@@ -41,8 +46,8 @@ pub enum ThemeError {
     /// No such file, not a file, or a link that leads out of the folder.
     #[error("the theme “{0}” is not in the themes folder")]
     Missing(String),
-    /// Over [`MAX_BYTES`].
-    #[error("the theme “{0}” is larger than 1 MB")]
+    /// Over [`MAX_BYTES`], alone or with the files it brings.
+    #[error("the theme “{0}” is larger than 20 MB with its fonts and images")]
     TooLarge(String),
     /// Not UTF-8.
     #[error("the theme “{0}” is not text (UTF-8)")]
@@ -196,7 +201,10 @@ pub fn read(dir: &Path, name: &str) -> Result<String, ThemeError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ThemeError::TooLarge(name.to_string()));
     }
-    String::from_utf8(bytes).map_err(|_| ThemeError::NotText(name.to_string()))
+    let css = String::from_utf8(bytes).map_err(|_| ThemeError::NotText(name.to_string()))?;
+    // The fonts and images it names in the folder go into the text (#262): the page
+    // loads nothing from disk or from the internet.
+    theme_files::embed(&css, dir, MAX_BYTES).map_err(|_| ThemeError::TooLarge(name.to_string()))
 }
 
 /// The tokens declared in the blocks of `css` that open with exactly `selector {`.
@@ -422,6 +430,24 @@ mod tests {
         assert!(read(&dir, "fits.css").is_ok());
         assert!(matches!(read(&dir, "big.css"), Err(ThemeError::TooLarge(_))));
         assert!(matches!(read(&dir, "binary.css"), Err(ThemeError::NotText(_))));
+    }
+
+    /// #262: a theme brings its fonts and images as files in the folder.
+    #[test]
+    fn a_theme_is_read_with_the_files_it_names_embedded() {
+        let (root, dir) = themes();
+        fs::create_dir_all(dir.join("ocean")).unwrap();
+        fs::write(dir.join("ocean/wave.png"), b"PNG!").unwrap();
+        fs::write(root.path().join("config.json"), b"{}").unwrap();
+        fs::write(dir.join("ocean.css"), "a { background: url(ocean/wave.png), url(../config.json), url(https://example.com/a.png) }").unwrap();
+        assert_eq!(
+            read(&dir, "ocean.css").unwrap(),
+            "a { background: url(\"data:image/png;base64,UE5HIQ==\"), url(../config.json), url(https://example.com/a.png) }"
+        );
+        // With its files a theme can pass the cap that its own text is under.
+        fs::write(dir.join("ocean/huge.png"), vec![0u8; MAX_BYTES as usize + 1]).unwrap();
+        fs::write(dir.join("huge.css"), "a { background: url(ocean/huge.png) }").unwrap();
+        assert!(matches!(read(&dir, "huge.css"), Err(ThemeError::TooLarge(_))));
     }
 
     /// Every token docs/theming.md names is in the starter, commented out, and the

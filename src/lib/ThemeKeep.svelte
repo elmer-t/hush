@@ -1,6 +1,6 @@
 <script lang="ts">
   // The question a custom theme is on trial under (#256), and the notice when the stored
-  // theme could not be loaded. Part of the workspace, so it shows over every view. A theme
+  // theme could not be loaded. Part of the root layout, so it shows over every view. A theme
   // can hide this: the countdown in `userTheme.svelte.ts` then removes the theme anyway.
   import Icon from "$lib/Icon.svelte";
   import { errorMessage } from "$lib/api";
@@ -32,8 +32,8 @@
         <p class="online">
           <Icon name="warning" size={14} />
           <span>
-            This theme loads content from the internet: <strong>{trial.hosts.join(", ")}</strong>. It can send what is on
-            screen to those servers.
+            This theme refers to content on the internet (<strong>{trial.hosts.join(", ")}</strong>). Hush does not
+            load it. Put the files in the themes folder instead.
           </span>
         </p>
       {/if}

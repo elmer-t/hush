@@ -1,13 +1,15 @@
 // The custom theme in the page (#256): a style file of the user's own, read through the
 // app (`read_theme`) and added as one <style> element, last in <head> and outside any
 // cascade layer, so it wins over the app's own styles (docs/theming.md). Only while safe
-// mode is off, and only in the workspace: the Unlock screen never has it, because a theme
-// that loads remote content could report the passphrase as it is typed.
+// mode is off. It is there from the start of the app, the Unlock screen included (#262):
+// the page's policy loads nothing from the internet in either state, so a theme has no
+// way to send anything out. Fonts and images come embedded in the text (`theme_files.rs`).
 //
 // A theme can hide or break anything, this module's own question included. So a theme
 // that is chosen or reloaded is on trial: unless the user keeps it within 15 seconds it is
 // removed again. The countdown runs here, where CSS cannot reach it.
 import { api, errorMessage } from "$lib/api";
+import { onSafeModeChange } from "$lib/safeMode";
 import { themeChanged } from "$lib/theme";
 
 export const STYLE_ID = "hush-user-theme";
@@ -15,7 +17,7 @@ export const KEEP_SECONDS = 15;
 
 export type ThemeTrial = {
   name: string;
-  /** Hosts the theme's text names: it loads content from them. A hint, see `remoteHosts`. */
+  /** Hosts the theme's text names. Hush loads nothing from them; the question says so. A hint, see `remoteHosts`. */
   hosts: string[];
   secondsLeft: number;
 };
@@ -25,7 +27,7 @@ export const userTheme = $state<{
   applied: string | null;
   /** Set while the keep question is open. */
   trial: ThemeTrial | null;
-  /** Why the stored theme was not applied after unlock; shown once. */
+  /** Why the stored theme was not applied at the start; shown once. */
   notice: string;
 }>({ applied: null, trial: null, notice: "" });
 
@@ -35,7 +37,7 @@ const BASE = "ftp://local.invalid/";
 const CSS_VALUE = /\/\*[\s\S]*?(?:\*\/|$)|"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'|url\(\s*([^"')\s][^)]*)\)/gi;
 
 /**
- * The hosts `css` loads from: every `url(…)` and every quoted string (`@import "…"`,
+ * The hosts `css` refers to: every `url(…)` and every quoted string (`@import "…"`,
  * `image-set("…")`) that is an `http:`, `https:` or `//host` URL, read the way a browser
  * reads a URL. Sorted. Comments and `data:` URLs name nothing. This reads the text, not the
  * CSS: a theme can write a URL so that it is missed here (CSS escapes, for one), so an
@@ -92,7 +94,7 @@ function show(name: string | null, css: string | null) {
 }
 
 /**
- * After unlock: applies the theme that was kept before. Nothing is applied while safe mode
+ * At the start of the app: applies the theme that was kept before. Nothing is applied while safe mode
  * is on, or while the choice is paused (safe mode was on since it was kept). A theme that
  * can no longer be read is dropped, with a notice.
  */
@@ -138,7 +140,7 @@ export async function tryTheme(name: string): Promise<void> {
 }
 
 /**
- * The answer "keep": the theme on trial stays and is applied again after the next unlock.
+ * The answer "keep": the theme on trial stays and is applied again at the next start.
  * The countdown stops when the answer is given, not when it has been stored, so the two
  * cannot cross. If it cannot be stored the theme is removed, and this rejects.
  */
@@ -173,10 +175,16 @@ export async function chooseNoTheme(): Promise<void> {
   await api.keepTheme(null);
 }
 
-/** On leaving the workspace: the theme goes out of the page; the stored choice stays. */
+/** Takes the theme out of the page; the stored choice stays. For safe mode going on. */
 export function stopUserTheme() {
   endTrial();
   trials++;
   userTheme.notice = "";
   show(null, null);
 }
+
+// Safe mode going on unloads the theme at once, without loading the page again (#262). The
+// app has paused the stored choice by then, so going off again does not bring it back.
+onSafeModeChange((on) => {
+  if (on) stopUserTheme();
+});

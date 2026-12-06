@@ -1,14 +1,14 @@
 // Browser check for safe mode (#255): the switch in Settings → Security, the "Safe mode off"
-// marker in the top bar, nothing typed lost when the page reloads for a switch, and note
-// content that loads nothing from another host even where no policy stops it.
+// marker in the top bar, a switch that does not load the page again or lose what was typed
+// (#262), and note content that loads nothing from another host even where no policy stops it.
 // Needs `npm run dev` (Vite on :1420, or HUSH_DEV_URL) and Playwright:
 //   NODE_PATH=$(npm root -g) node scripts/check-safe-mode.cjs [screenshot dir]
 // Exits 1 when a check fails.
 //
 // The dev server sends no Content-Security-Policy, so the page here is as unprotected as
 // one can be: a request that note content makes is seen. What this cannot check is the
-// policy itself (strict while on, `https:` for styles, images and fonts while off); that
-// is set by the app for its own pages only and needs a built app (verify-hush on Windows).
+// policy itself (strict in both states); that is sent by the app for its own pages only
+// and needs a built app (verify-hush on Windows).
 const { chromium } = require("playwright");
 const URL = process.env.HUSH_DEV_URL || process.env.DEV_URL || "http://127.0.0.1:1420/";
 const SHOTS = process.argv[2];
@@ -38,7 +38,7 @@ const NOTE = [
   "",
 ].join("\n");
 
-/** Runs in the page before the app. Safe mode is kept in sessionStorage so it survives the reload a switch causes. */
+/** Runs in the page before the app. Safe mode is kept in sessionStorage so a check can load the page again in either state. */
 function backend(note) {
   const bodies = { 1: note, 2: "Beta body" };
   const summary = (id) => ({ id, folder: "docs", title: id === 1 ? "Alpha" : "Beta", author: null, topic: null, rating: null, readStatus: "unread", createdAt: 1.6e12, updatedAt: 1.7e12 });
@@ -66,7 +66,7 @@ function backend(note) {
     vault_space: () => ({ fileBytes: 1e6, reclaimableBytes: 0, trashNotes: 0, trashTextBytes: 0, neededBytes: 1e6, incremental: true, worthCompacting: false }),
     third_party_notices: () => "",
     safe_mode: () => state("check.safe", true),
-    // As the app does: turning off asks (the answer is `check.answer`), a change reloads the page.
+    // As the app does: turning off asks (the answer is `check.answer`); the page is not loaded again.
     set_safe_mode: ({ on }) => {
       const now = state("check.safe", true);
       if (now === on) return now;
@@ -76,7 +76,6 @@ function backend(note) {
       }
       keep("check.safe", on);
       log(`safe mode ${on ? "on" : "off"}`);
-      setTimeout(() => location.reload(), 30);
       return on;
     },
   };
@@ -174,14 +173,13 @@ async function main() {
     check(`${scheme}: turning off asks`, (await log(page)).join() === "asked", (await log(page)).join());
     check(`${scheme}: Cancel leaves it on`, (await toggle(page).isChecked()) && (await marker(page).count()) === 0);
 
-    // "Yes": off, the page reloads, and comes back to Settings → Security with the marker.
+    // "Yes": off. The page stays loaded, still in Settings → Security, and the marker shows.
     await page.evaluate(() => sessionStorage.setItem("check.answer", "true"));
+    await page.evaluate(() => (window.__sameDocument = true));
     await toggle(page).click();
-    await page.waitForFunction(() => performance.getEntriesByType("navigation")[0]?.type === "reload", null, { timeout: 5000 }).catch(() => {});
-    await page.locator("#settings-security").waitFor();
     await marker(page).waitFor();
-    check(`${scheme}: the page reloaded for the switch`, (await page.evaluate(() => performance.getEntriesByType("navigation")[0].type)) === "reload");
-    check(`${scheme}: back in Settings → Security, switch off`, !(await toggle(page).isChecked()));
+    check(`${scheme}: the page was not loaded again for the switch`, (await page.evaluate(() => window.__sameDocument)) === true);
+    check(`${scheme}: still in Settings → Security, switch off`, (await page.locator("#settings-security").isVisible()) && !(await toggle(page).isChecked()));
     check(`${scheme}: Settings says what off means, and the way back`, await page.locator("#settings-security").getByText("--safe-mode").isVisible());
     check(`${scheme}: the marker shows`, await marker(page).isVisible());
     await page.waitForTimeout(400);
@@ -222,7 +220,7 @@ async function main() {
     await ctx.close();
   }
 
-  // 4. Switching with text just typed loses nothing.
+  // 4. Switching with text just typed loses nothing: the page, and the editor in it, stay.
   {
     const { ctx, page } = await open("light", 1400, "source");
     await openNote(page, "Beta");
@@ -230,16 +228,17 @@ async function main() {
     await page.locator("main .cm-content").click();
     await page.keyboard.press("Control+End");
     await page.keyboard.type(" TYPED-JUST-NOW");
+    await page.evaluate(() => (window.__sameDocument = true));
     // No wait for the autosave: straight to Settings and the switch.
     await openSettings(page);
     await toggle(page).click();
     await marker(page).waitFor();
-    const order = await log(page);
-    check("the note was saved before safe mode switched", order.indexOf("save 2") >= 0 && order.indexOf("save 2") < order.indexOf("safe mode off"), order.join(", "));
-    check("the saved note has the typed text", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("check.body.2") ?? '""'))).endsWith("TYPED-JUST-NOW"));
+    check("the page was not loaded again", (await page.evaluate(() => window.__sameDocument)) === true);
     await page.locator('header button[aria-label="Settings"]').click();
     await openNote(page, "Beta");
-    check("after the reload the editor shows it", /TYPED-JUST-NOW/.test(await page.locator("main .cm-content").textContent()));
+    check("the editor still shows the typed text", /TYPED-JUST-NOW/.test(await page.locator("main .cm-content").textContent()));
+    await page.waitForTimeout(1500);
+    check("the saved note has the typed text", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("check.body.2") ?? '""'))).endsWith("TYPED-JUST-NOW"));
     await ctx.close();
   }
 

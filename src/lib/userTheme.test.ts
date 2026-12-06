@@ -23,6 +23,9 @@ vi.mock("$lib/api", () => ({
     },
   },
 }));
+// The switch of safe mode: the module listens to it, and a test plays the switch.
+let safeModeSwitched: (on: boolean) => void = () => {};
+vi.mock("$lib/safeMode", () => ({ onSafeModeChange: (listener: (on: boolean) => void) => ((safeModeSwitched = listener), () => {}) }));
 const themeChanged = vi.fn();
 vi.mock("$lib/theme", () => ({ themeChanged: () => themeChanged() }));
 
@@ -92,7 +95,7 @@ describe("remoteHosts", () => {
   });
 });
 
-describe("after unlock", () => {
+describe("at the start of the app", () => {
   it("applies the kept theme, last in <head>, and tells the app the tokens changed", async () => {
     state.chosen = "night.css";
     await startUserTheme();
@@ -142,7 +145,7 @@ describe("trying a theme", () => {
     expect(userTheme.trial?.secondsLeft).toBe(KEEP_SECONDS - 4);
   });
 
-  it("names the hosts of a theme that goes online", async () => {
+  it("names the hosts of a theme that refers to remote content", async () => {
     files["online.css"] = "@import url(https://fonts.example/a.css); .a { background: url(https://img.example/p.png) }";
     await tryTheme("online.css");
     expect(userTheme.trial?.hosts).toEqual(["fonts.example", "img.example"]);
@@ -278,20 +281,30 @@ describe("no theme", () => {
   });
 });
 
-describe("leaving the workspace", () => {
-  it("removes the theme and keeps the stored choice", async () => {
+describe("safe mode going on", () => {
+  it("removes the theme at once and keeps the stored choice", async () => {
     state.chosen = "night.css";
     await startUserTheme();
-    stopUserTheme();
+    expect(style()).toBeDefined();
+    safeModeSwitched(true);
     expect(style()).toBeUndefined();
+    expect(userTheme.applied).toBeNull();
     expect(kept).toEqual([]);
   });
 
   it("ends a trial without keeping it", async () => {
     await tryTheme("night.css");
-    stopUserTheme();
+    safeModeSwitched(true);
+    expect(style()).toBeUndefined();
     vi.advanceTimersByTime(KEEP_SECONDS * 2000);
     expect(userTheme.trial).toBeNull();
     expect(kept).toEqual([]);
+  });
+
+  it("going off applies nothing by itself", async () => {
+    state.chosen = "night.css";
+    safeModeSwitched(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(style()).toBeUndefined();
   });
 });

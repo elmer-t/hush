@@ -23,27 +23,61 @@ spacing, layout.
 
 Rules for the file:
 
-- A file name ending in `.css`, at most 1 MB, UTF-8 text. Subfolders are not read.
+- A file name ending in `.css`, UTF-8 text, directly in the themes folder.
 - Do not wrap your rules in `@layer`. Outside any layer they win over the app's own
   ([How a stylesheet wins](#how-a-stylesheet-wins)).
 - Dark values go under `:root[data-theme="dark"]` ([Light and dark](#light-and-dark)).
   System / Light / Dark keeps working with a theme on top.
 - Start with [tokens](#tokens); use the [hooks](#hooks) for structure.
 
-What a theme may load, and what it may not:
+### Fonts and images
 
-- **Allowed:** stylesheets (`@import "https://…"`), images and fonts over `https:`, and
-  anything embedded as a `data:` URL. A theme with no remote URL never makes a request.
-- **Blocked, always:** scripts, `fetch`, frames, plain `http:`.
-- **Remote content costs privacy.** Every request tells that server when you use Hush. A
-  theme can also be written so that what it requests depends on what is on screen
-  (attribute selectors, `unicode-range` fonts), and so report the text of your notes. When
-  you choose a theme, Hush names the hosts it finds in the file. That is a search of the
-  text, which a theme can evade with CSS escapes: an empty list is not a promise. Use only
-  themes you wrote or have read.
+A theme brings its own. Put the files in the themes folder, in a subfolder if you like, and
+name them with a relative `url()`:
 
-Where a theme does not apply: the Unlock screen (a theme there could report the passphrase
-as you type it), the native title bar and dialogs, and anywhere while safe mode is on.
+```
+themes/
+  ocean.css
+  ocean/
+    Inter.woff2
+    paper.png
+```
+
+```css
+@font-face {
+  font-family: "Inter";
+  src: url("ocean/Inter.woff2") format("woff2");
+}
+:root { --sans: "Inter", sans-serif; }
+[data-hush="settings"] { background-image: url("ocean/paper.png"); }
+```
+
+When Hush reads the theme it puts each such file into the text as a `data:` URL. You can
+also write `data:` URLs yourself.
+
+- **File types:** woff2, woff, ttf, otf, png, jpg, jpeg, webp, gif, svg.
+- **Paths:** relative to the themes folder, forward slashes, plain names. No `..`, no
+  names starting with a dot, no `%20` or `?v=2`; quote a name with spaces
+  (`url("ocean/My Font.woff2")`). A path Hush does not take is left as written and loads
+  nothing.
+- **Size:** the theme with its files embedded is at most 20 MB. A file takes a third more
+  than its size on disk.
+- Only `url()` is read. `@import` of another file does not work: put the rules in one file.
+
+### Nothing is loaded from the internet
+
+Hush loads no remote stylesheet, image or font for a theme, with safe mode on or off: the
+page's policy blocks it. A rule such as `@import "https://fonts.example/css"` or
+`url(https://…)` does nothing. When you choose a theme that has such URLs, the question
+names the hosts so you know what to bring along as files. That is a search of the text,
+which misses URLs written with CSS escapes; those are not loaded either. Scripts, `fetch`
+and frames are blocked as well.
+
+What a theme can still do is hide or imitate parts of Hush, warnings included. Use only
+themes you wrote or have read.
+
+Where a theme does not apply: the native title bar and dialogs, and anywhere while safe
+mode is on. It does apply on the Unlock screen.
 
 **Getting out of a broken theme:** wait 15 seconds if you have not kept it. If you have,
 choose None under Custom theme, or turn safe mode on. If the window is unusable, start Hush

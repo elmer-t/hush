@@ -6,19 +6,19 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use super::Result;
 use crate::config::Config;
-use crate::safe_mode::{self, Switched};
+use crate::safe_mode;
 
 const TURN_OFF_TITLE: &str = "Turn off safe mode?";
 const TURN_OFF_BUTTON: &str = "Turn off safe mode";
 
-/// What the user is told before safe mode goes off. Facts from #255; shown in a native
-/// dialog, which a stylesheet in the page cannot alter.
-const TURN_OFF_TEXT: &str = "With safe mode on, Hush shows only its own code and styles, and never goes online for them.\n\n\
+/// What the user is told before safe mode goes off. Facts from #255 and #262; shown in a
+/// native dialog, which a stylesheet in the page cannot alter.
+const TURN_OFF_TEXT: &str = "With safe mode on, Hush shows only its own code and styles.\n\n\
 With safe mode off you can use custom themes: style files of your own that can change everything about how Hush looks. \
 That has risks:\n\n\
-• Hush can go online. A theme can load stylesheets, images and fonts from the internet.\n\
-• A theme that does so can send what is on screen, including the text of your notes, to a server.\n\
-• Custom styles can hide or imitate parts of Hush, including warnings and the “Safe mode off” marker.\n\n\
+• Custom styles can hide or imitate parts of Hush, including warnings and the “Safe mode off” marker.\n\
+• Custom styles can make Hush unusable.\n\n\
+A theme cannot make Hush go online: content from the internet is not loaded, with safe mode on or off.\n\n\
 Only use themes you wrote or have read.\n\n\
 If Hush becomes unusable, start it with --safe-mode to turn safe mode back on.";
 
@@ -40,16 +40,11 @@ fn confirm_turning_off(app: &AppHandle, window: &WebviewWindow) -> bool {
 }
 
 /// Turns safe mode on or off and returns whether it is on afterwards. Turning it off
-/// asks first; turning it on asks nothing. After a change the page loads again, because
-/// its policy was fixed when it loaded: the caller saves pending edits before calling.
+/// asks first; turning it on asks nothing. The page stays as it is: its policy is the
+/// same in both states (#262), and it unloads gated features itself when told "on".
 #[tauri::command(async)]
 pub fn set_safe_mode(app: AppHandle, window: WebviewWindow, config: State<'_, Config>, on: bool) -> Result<bool> {
-    let switched = safe_mode::switch(&config, on, || confirm_turning_off(&app, &window))?;
-    if switched == Switched::Changed {
-        // Not left to the page: turning it on must not leave a page running under the
-        // relaxed policy.
-        let _ = window.reload();
-    }
+    safe_mode::switch(&config, on, || confirm_turning_off(&app, &window))?;
     Ok(config.safe_mode())
 }
 
@@ -57,11 +52,15 @@ pub fn set_safe_mode(app: AppHandle, window: WebviewWindow, config: State<'_, Co
 mod tests {
     use super::*;
 
-    /// The dialog names each consequence #255 lists, and the way back.
+    /// The dialog names each risk that is left (#262), and the way back.
     #[test]
     fn the_question_states_the_risks_and_the_way_back() {
-        for fact in ["go online", "stylesheets, images and fonts", "text of your notes", "hide or imitate", "warnings", "--safe-mode"] {
+        for fact in ["hide or imitate", "warnings", "unusable", "cannot make Hush go online", "--safe-mode"] {
             assert!(TURN_OFF_TEXT.contains(fact), "{fact}");
+        }
+        // Nothing left of the policy that let a theme load remote content.
+        for gone in ["can go online", "send what is on screen", "text of your notes"] {
+            assert!(!TURN_OFF_TEXT.contains(gone), "{gone}");
         }
         assert!(TURN_OFF_TEXT.contains(safe_mode::START_ARGUMENT));
     }

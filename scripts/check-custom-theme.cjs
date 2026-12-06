@@ -1,14 +1,15 @@
 // Browser check for custom themes (#256): the controls in Settings → General → Theme, a
 // theme on trial and the "Keep this theme?" question with its countdown, what a theme can
-// restyle without `!important`, the hint for a theme that goes online, and that the Unlock
-// screen never has a theme.
+// restyle without `!important`, the notice for a theme that refers to remote content, a
+// switch of safe mode that unloads the theme without loading the page again, and the kept
+// theme on the Unlock screen (#262).
 // Needs `npm run dev` (Vite on :1420, or HUSH_DEV_URL) and Playwright:
 //   bash scripts/browser-check.sh custom-theme [screenshot dir]
 // Exits 1 when a check fails.
 //
 // The backend is mocked, so the rules of `read_theme` (safe mode, names, size) are not
 // checked here: `cargo test themes` does that. The dev server sends no
-// Content-Security-Policy either, so which remote loads the policy lets through needs the
+// Content-Security-Policy either, so that the policy stops a theme's remote loads needs the
 // built app (verify-hush on Windows). What is checked here is that a theme without remote
 // content makes no request, and that the hosts of one with remote content are named.
 const { chromium } = require("playwright");
@@ -82,7 +83,7 @@ function backend({ note, setup }) {
     keep_theme: ({ name }) => { log(`keep ${name}`); keep("check.chosen", name); keep("check.paused", false); return null; },
     create_starter_theme: () => { keep("check.files", { ...state("check.files", {}), "starter.css": "/* starter */" }); log("starter"); return "starter.css"; },
     open_themes_folder: () => { log("open folder"); return null; },
-    // As the app does: turning off asks (the answer is `check.answer`), a change reloads the page.
+    // As the app does: turning off asks (the answer is `check.answer`); the page is not loaded again.
     set_safe_mode: ({ on }) => {
       const now = state("check.safe", true);
       if (now === on) return now;
@@ -94,7 +95,6 @@ function backend({ note, setup }) {
       // As `AppConfig::set_safe_mode` does: going on pauses a chosen theme.
       if (on) keep("check.paused", state("check.chosen", null) !== null);
       log(`safe mode ${on ? "on" : "off"}`);
-      setTimeout(() => location.reload(), 30);
       return on;
     },
   };
@@ -278,7 +278,7 @@ async function main() {
     await ctx.close();
   }
 
-  // 5. A theme that goes online: the question names the hosts. Reload puts an edited file on trial again.
+  // 5. A theme that refers to remote content: the question names the hosts and says they are not loaded. Reload puts an edited file on trial again.
   {
     const { ctx, page, remote } = await open({});
     await openSettings(page);
@@ -286,10 +286,11 @@ async function main() {
     await select(page).selectOption("online.css");
     await question(page).waitFor();
     const text = await question(page).innerText();
-    check("online: the question says the theme loads content from the internet, and from where", /loads content from the internet: fonts\.example, images\.example, styles\.example\./.test(text) && /send what is on\s+screen to those servers/.test(text), text);
+    check("online: the question names the hosts and says Hush does not load them", /refers to content on the internet \(fonts\.example, images\.example, styles\.example\)\. Hush does not\s+load it\./.test(text) && !/send what is on/.test(text), text);
     await page.waitForTimeout(500);
-    const hosts = [...new Set(remote.map((u) => new globalThis.URL(u).host))].sort();
-    check(`online: with no policy in the way (dev server) the theme does make requests (${hosts.join(", ")})`, hosts.includes("styles.example") && hosts.includes("images.example"));
+    // The dev server has no policy, so here the requests are made (and aborted by this check):
+    // in the app the policy stops them. That part needs the built app.
+    void remote;
     await shot(page, "theme-online-question");
     await question(page).getByRole("button", { name: "Keep theme" }).click();
     await question(page).waitFor({ state: "detached" });
@@ -315,14 +316,23 @@ async function main() {
     await ctx.close();
   }
 
-  // 6. After unlock a kept theme is applied without a question; the Unlock screen never has it.
+  // 6. A kept theme is applied from the start, without a question, on the Unlock screen too (#262).
   {
-    const { ctx, page, remote } = await open({ "check.chosen": "online.css" }, { unlocked: false });
-    await page.waitForTimeout(500);
-    check("unlock screen: no theme element with a theme stored", (await theme(page)) === null);
-    check("unlock screen: the theme was not read", !(await log(page)).some((l) => l.startsWith("read")));
+    const { ctx, page, remote } = await open({ "check.chosen": "tokens.css" }, { unlocked: false });
+    await page.waitForFunction(() => document.getElementById("hush-user-theme"));
+    check("unlock screen: the kept theme is applied", (await theme(page))?.text === FILES["tokens.css"]);
+    check("unlock screen: the page has the theme's background", (await color(page, "body", "backgroundColor")) !== "rgb(246, 246, 243)", await color(page, "body", "backgroundColor"));
+    check("unlock screen: no question for a theme that was kept", (await question(page).count()) === 0);
     check("unlock screen: no request to another host", remote.length === 0, remote.join(", "));
     await shot(page, "theme-unlock-screen");
+    await ctx.close();
+  }
+  // With safe mode on the Unlock screen has no theme and reads none.
+  {
+    const { ctx, page } = await open({ "check.chosen": "tokens.css", "check.safe": true }, { unlocked: false });
+    await page.waitForTimeout(500);
+    check("unlock screen, safe mode on: no theme element with a theme stored", (await theme(page)) === null);
+    check("unlock screen, safe mode on: the theme was not read", !(await log(page)).some((l) => l.startsWith("read")));
     await ctx.close();
   }
   {
@@ -353,6 +363,7 @@ async function main() {
     await page.waitForFunction(() => document.getElementById("hush-user-theme"));
     await openSettings(page);
     const toggle = page.getByRole("switch", { name: "Safe mode" });
+    await page.evaluate(() => (window.__sameDocument = true));
     await toggle.click();
     await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]").includes("safe mode on") && !document.getElementById("hush-user-theme"));
     await page.locator('[data-custom-themes="off"]').waitFor();
@@ -362,6 +373,7 @@ async function main() {
     await toggle.click();
     await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]").includes("safe mode off"));
     await page.locator("[data-paused-theme]").waitFor();
+    check("safe mode switched twice: the page was never loaded again", (await page.evaluate(() => window.__sameDocument)) === true);
     check("safe mode off again: the theme is offered, not applied or read", (await theme(page)) === null && (await log(page)).filter((l) => l.startsWith("read")).length === reads);
     await ctx.close();
   }

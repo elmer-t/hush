@@ -1,5 +1,5 @@
 //! Custom themes (#256), for Settings → General → Theme and for the workspace, which
-//! applies the kept theme after unlock. The rules are in [`crate::themes`]; every
+//! applies the kept theme at the start. The rules are in [`crate::themes`]; every
 //! command but the state and "no theme" is refused while safe mode is on.
 
 use tauri::{AppHandle, State};
