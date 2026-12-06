@@ -53,6 +53,7 @@
     type NavEntry,
   } from "$lib/navHistory";
   import { flushGraphSettings, persistGraphSettings, restoreGraphScope } from "$lib/graph/settings.svelte";
+  import { returnsToSecurity, SECURITY_SECTION } from "$lib/safeMode";
   import RelatedNotes from "$lib/RelatedNotes.svelte";
   import ContextMenu, { type MenuItem } from "$lib/ContextMenu.svelte";
   import ResizeHandle from "$lib/ResizeHandle.svelte";
@@ -92,6 +93,8 @@
   // The chooser a clicked ambiguous or unresolved link opens.
   let linkMenu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
   let showInternals = $state(loadStored(KEYS.showInternals, false, isBoolean));
+  // The "Safe mode off" marker in the top bar (#255). Hidden until the app says it is off.
+  let safeModeOff = $state(false);
   // The Activity panel, toggled from the sidebar footer and with Ctrl+J.
   let showActivity = $state(loadStored(KEYS.showActivity, false, isBoolean));
   let opened = $state<OpenedNote | null>(null);
@@ -278,6 +281,9 @@
     const ticker = setInterval(() => (now = Date.now()), COUNTDOWN_TICK_MS);
     watchModel();
     model.open = () => void openModelSettings();
+    // Only a plain "no": anything else (a mocked backend in the browser checks) shows no marker.
+    void api.safeMode().then((on) => (safeModeOff = on === false), () => {});
+    if (returnsToSecurity()) void openSecuritySettings();
     void loadAutoLock();
     void loadTrashCount();
     // "Reopen notes where you left off" (#242); the vault already leaves the positions out when it is off.
@@ -397,6 +403,19 @@
     if (view !== "settings") await toggleView("settings");
     await tick();
     document.getElementById("settings-storage")?.scrollIntoView({ block: "start" });
+  }
+
+  /** Settings → Security, where the Safe mode switch is (#255). */
+  async function openSecuritySettings() {
+    if (view !== "settings") await toggleView("settings");
+    await tick();
+    document.getElementById(SECURITY_SECTION)?.scrollIntoView({ block: "start" });
+  }
+
+  /** Before the page reloads for a switch of safe mode: nothing typed may be lost. */
+  async function saveBeforeReload() {
+    await editor?.flush();
+    await flushGraphSettings();
   }
 
   async function openModelSettings() {
@@ -874,6 +893,14 @@
         <span class="path">{vault.path}</span>
       </span>
     </div>
+    {#if safeModeOff}
+      <!-- Permanent while safe mode is off (#255). A custom stylesheet could hide it; the
+           question asked before turning safe mode off says so. -->
+      <button class="safe-mode-off" onclick={openSecuritySettings} title="Safe mode is off. Open Settings → Security">
+        <Icon name="warning" size={14} />
+        Safe mode off
+      </button>
+    {/if}
     <div class="spacer"></div>
     <div class="group">
       <button class="primary" onclick={() => create(sidebar?.currentFolder() ?? "")}>
@@ -962,7 +989,7 @@
       <div class="page" hidden={view !== "import"}><Import onimported={() => sidebar?.refresh("all")} /></div>
     {/if}
     {#if view === "settings"}
-      <div class="page"><Settings onreviewtag={reviewTag} oncompacting={compactingChanged} onvaulticon={(icon) => (vaultIcon = icon)} /></div>
+      <div class="page"><Settings onreviewtag={reviewTag} oncompacting={compactingChanged} onvaulticon={(icon) => (vaultIcon = icon)} onsave={saveBeforeReload} /></div>
     {:else if view === "graph"}
       <GraphView
         centre={summary ? { id: summary.id, folder: summary.folder } : null}
@@ -1167,6 +1194,16 @@
     width: 1px;
     height: 20px;
     background: var(--border);
+  }
+
+  .safe-mode-off {
+    gap: 6px;
+    padding: 4px 8px;
+    border-color: transparent;
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+    color: var(--warn);
+    background: var(--warn-soft);
   }
 
   .countdown {

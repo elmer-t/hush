@@ -12,6 +12,7 @@
     type VaultIcon,
     type VaultSpace,
   } from "$lib/api";
+  import { switchSafeMode } from "$lib/safeMode";
   import { compactNote, elapsedText } from "$lib/compact";
   import { formatSize } from "$lib/size";
   import { gpuText } from "$lib/gpu";
@@ -29,10 +30,12 @@
     onreviewtag: (tag: string) => void;
     /** Called when compacting starts (true) and ends (false). */
     oncompacting?: (running: boolean) => void;
+    /** Stores pending edits; called before safe mode is switched, which reloads the page. */
+    onsave?: () => Promise<void>;
     /** Called when the vault's icon was changed, so the top bar follows at once. */
     onvaulticon?: (icon: VaultIcon | null) => void;
   };
-  let { onreviewtag, oncompacting, onvaulticon }: Props = $props();
+  let { onreviewtag, oncompacting, onvaulticon, onsave }: Props = $props();
 
   // Held here and in the top bar only, never in localStorage: it is vault data (#241).
   let vaultIcon = $state<VaultIcon | null>(null);
@@ -234,6 +237,7 @@
     getVersion().then((v) => (version = v), () => {});
     void loadSpace();
     api.indexAllCores().then((on) => (allCores = on), () => {});
+    api.safeMode().then((on) => (safeMode = on), () => {});
     api.memorySecurity().then((m) => ((memory = m), (wipeMemory = m.on)), () => {});
     api.gpuStatus().then((s) => ((gpu = s), (useGpu = s.enabled)), () => {});
     api.restorePosition().then((on) => (restorePosition = on), () => {});
@@ -261,6 +265,26 @@
       }
     }
     showNotices = !showNotices;
+  }
+
+  // Safe mode (#255). `null` until the app has said which it is: the switch is then disabled.
+  let safeMode = $state<boolean | null>(null);
+  let safeModeBusy = $state(false);
+  let safeModeError = $state("");
+
+  async function saveSafeMode(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    safeModeError = "";
+    safeModeBusy = true;
+    try {
+      // Turning it off asks in a native dialog; a "no" leaves it on.
+      safeMode = await switchSafeMode(input.checked, async () => void (await onsave?.()));
+    } catch (err) {
+      safeModeError = errorMessage(err);
+    }
+    safeModeBusy = false;
+    // The checkbox shows what was clicked, which a "no" or an error did not make true.
+    input.checked = safeMode ?? true;
   }
 
   async function saveWipeMemory() {
@@ -511,6 +535,31 @@
 
     <section data-hush="settings-section" id="settings-security" aria-labelledby="settings-security-h">
       <h2 id="settings-security-h" tabindex="-1"><span class="num" aria-hidden="true">02</span>Security</h2>
+      <div class="card" data-safe-mode={safeMode === null ? undefined : safeMode ? "on" : "off"}>
+        <h3>Safe mode</h3>
+        <label class="check">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={safeMode ?? true}
+            disabled={safeMode === null || safeModeBusy}
+            onchange={saveSafeMode}
+          />
+          Safe mode
+        </label>
+        <p class="muted">
+          Hush shows only its own code and styles. Turn it off to use features that load styles of your own, such as
+          custom themes. Hush explains the risks before it turns off. Applies to this computer.
+        </p>
+        {#if safeMode === false}
+          <p role="status">
+            Safe mode is off. Custom styles can go online, can send what is on screen to a server, and can hide or
+            imitate parts of Hush. If Hush becomes unusable, start it with <code>--safe-mode</code>.
+          </p>
+        {/if}
+        {#if safeModeError}<p class="error" role="alert">{safeModeError}</p>{/if}
+      </div>
+
       <form class="card" onsubmit={saveMinutes}>
         <h3>Auto-lock</h3>
         <label>

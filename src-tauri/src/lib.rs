@@ -11,6 +11,7 @@ pub mod locale;
 pub mod markdown;
 pub mod meaning;
 pub mod retag;
+pub mod safe_mode;
 pub mod session;
 
 use std::time::Duration;
@@ -53,13 +54,18 @@ pub fn run() {
         .manage(StartupWindow::default())
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
-            let config = Config::new(config_path);
+            let config = Config::new(config_path.clone());
+            // `hush --safe-mode`: the way back in when custom styles made the window unusable (#255).
+            safe_mode::apply_start_argument(&config, std::env::args());
+            let safe_mode_forced = config.safe_mode_forced();
             let (all_cores, gpu_off, window_dark, window_bg) = {
                 let c = config.get();
                 // Before any vault opens: SQLCipher can't turn it off again (#153).
                 db::set_memory_security(c.memory_security);
                 (c.index_all_cores, c.index_gpu_off, c.window_dark, c.window_bg)
             };
+            // Built in code so each page load gets safe mode's policy (#255).
+            commands::window::build(app, config_path, safe_mode_forced)?;
             // The window is created hidden and shown once the frontend has rendered (#239).
             commands::window::prepare(app.handle(), window_dark, window_bg.as_deref());
             app.manage(config);
@@ -124,6 +130,8 @@ pub fn run() {
             commands::vault::auto_lock_minutes,
             commands::vault::set_auto_lock_minutes,
             commands::vault::change_passphrase,
+            commands::safe_mode::safe_mode,
+            commands::safe_mode::set_safe_mode,
             commands::vault::memory_security,
             commands::vault::set_memory_security,
             commands::vault::vault_space,

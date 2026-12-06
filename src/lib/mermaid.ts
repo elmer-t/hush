@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { refuseRemoteContent } from "$lib/remoteContent";
 import type { Mermaid, MermaidConfig } from "mermaid";
 import { hexText, rgbaText, tokenColor, tokenText } from "$lib/color";
 import { currentScheme } from "$lib/theme";
@@ -55,6 +56,19 @@ let renders = 0;
 // A purifier of our own: mermaid adds hooks to the shared DOMPurify instance while it renders.
 // Made on first use, so the module can be imported where there is no `window` (the unit tests).
 let purifier: ReturnType<typeof DOMPurify> | null = null;
+
+// Mermaid cleans label HTML with the shared DOMPurify instance and puts the result in the
+// page to measure it, before `sanitizeSvg` ever sees the diagram: an <img> in a label would
+// be fetched there. So the shared instance refuses remote content too (#255). Mermaid only
+// adds hooks to it and never removes any; this module is the shared instance's only user in
+// Hush besides mermaid.
+let labelsGuarded = false;
+
+function guardLabels() {
+  if (labelsGuarded) return;
+  refuseRemoteContent(DOMPurify);
+  labelsGuarded = true;
+}
 
 /**
  * A colour token in a form mermaid's colour maths reads: it takes hex and `rgb()`, and
@@ -121,7 +135,11 @@ function load(): Promise<Mermaid> {
  * still go; labels in `foreignObject` stay.
  */
 function sanitizeSvg(svg: string): string {
-  purifier ??= DOMPurify(window);
+  if (!purifier) {
+    purifier = DOMPurify(window);
+    // Labels may carry <img>, and `classDef` text CSS: neither loads from outside the app (#255).
+    refuseRemoteContent(purifier);
+  }
   return purifier.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true, html: true },
     ADD_TAGS: ["style", "foreignObject"],
@@ -161,6 +179,7 @@ function render(source: string, theme: Theme): Promise<Result> {
     const id = `hush-mermaid-${++renders}`;
     try {
       const mermaid = await load();
+      guardLabels();
       if (configured !== theme.key) {
         mermaid.initialize(config(theme));
         configured = theme.key;
