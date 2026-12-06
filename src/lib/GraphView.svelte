@@ -5,11 +5,12 @@
   import { EdgeArrowProgram, EdgeRectangleProgram } from "sigma/rendering";
   import { api, errorMessage, type Graph as GraphData, type GraphScope, type GraphScopeNotes } from "$lib/api";
   import { currentSearch } from "$lib/currentSearch.svelte";
-  import { colorOf, NONE } from "$lib/graph/colors";
+  import { rgbaText, tokenColor, tokenText } from "$lib/color";
+  import { readPalette, type GraphPalette } from "$lib/graph/colors";
   import { Layout } from "$lib/graph/layout";
   import { graphSettings as s } from "$lib/graph/settings.svelte";
   import Icon from "$lib/Icon.svelte";
-  import { onSchemeChange } from "$lib/theme";
+  import { onThemeChange } from "$lib/theme";
 
   type Props = {
     /** The open note, the local graph's centre. */
@@ -101,41 +102,53 @@
     loading = false;
   }
 
-  function css(name: string, fallback: string): string {
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
-  }
+  /** Colours copied from the CSS tokens. Read again by `recolor` when the theme changes. */
+  type Colors = {
+    palette: GraphPalette;
+    tag: string;
+    label: string;
+    labelSize: number;
+    dimmed: string;
+    edges: Record<"link" | "meaning" | "tag", string>;
+  };
 
-  function rgba(hex: string, alpha: number): string {
-    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-    if (!m) return hex;
-    return `rgba(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}, ${alpha})`;
-  }
-
-  function nodeColor(attr: Record<string, unknown>): string {
-    if (attr.kind === "tag") return css("--accent", "#7a2b3a");
-    if (attr.kind === "ghost") return NONE;
-    if (s.colorBy === "folder") return colorOf((attr.folder as string) || "/");
-    if (s.colorBy === "topic") return colorOf(attr.topic as string | null);
-    return colorOf((attr.tags as string[])[0]);
-  }
-
-  /** Edge colours by kind, from the current CSS tokens. */
-  function edgeColors(): Record<"link" | "meaning" | "tag", string> {
+  function readColors(): Colors {
+    const muted = tokenColor("--muted");
+    const accent = tokenColor("--accent");
     return {
-      link: rgba(css("--muted", "#64675f"), 0.45),
-      meaning: rgba(css("--accent", "#7a2b3a"), 0.55),
-      tag: rgba(css("--accent", "#7a2b3a"), 0.25),
+      palette: readPalette(),
+      tag: rgbaText(accent),
+      label: rgbaText(tokenColor("--text")),
+      // The renderer wants pixels; 12 when the token is not a pixel size.
+      labelSize: parseFloat(tokenText("--fs-sm")) || 12,
+      dimmed: rgbaText(muted, 0.35),
+      edges: { link: rgbaText(muted, 0.45), meaning: rgbaText(accent, 0.55), tag: rgbaText(accent, 0.25) },
     };
   }
 
-  /** Takes the colours from the tokens again after a light/dark switch, keeping the layout. */
+  let colors: Colors | null = null;
+  const theme = () => (colors ??= readColors());
+
+  function nodeColor(attr: Record<string, unknown>): string {
+    const { palette, tag } = theme();
+    if (attr.kind === "tag") return tag;
+    if (attr.kind === "ghost") return palette.none;
+    if (s.colorBy === "folder") return palette.colorOf((attr.folder as string) || "/");
+    if (s.colorBy === "topic") return palette.colorOf(attr.topic as string | null);
+    return palette.colorOf((attr.tags as string[])[0]);
+  }
+
+  /** Takes the colours from the tokens again after a theme change, keeping the layout. */
   function recolor() {
+    colors = null;
     if (!graph || !sigma) return;
     const g = graph;
-    const edges = edgeColors();
+    const { edges, label, labelSize } = theme();
     g.forEachEdge((edge, attr) => g.setEdgeAttribute(edge, "color", edges[attr.kind as keyof typeof edges]));
     g.forEachNode((key, attr) => g.setNodeAttribute(key, "color", nodeColor(attr)));
-    sigma.setSetting("labelColor", { color: css("--text", "#1a1b19") });
+    sigma.setSetting("labelColor", { color: label });
+    sigma.setSetting("labelFont", tokenText("--sans"));
+    sigma.setSetting("labelSize", labelSize);
     sigma.refresh({ skipIndexation: true });
   }
 
@@ -169,7 +182,7 @@
         size: 2,
       });
     }
-    const { link: linkColor, meaning: meaningColor, tag: tagColor } = edgeColors();
+    const { link: linkColor, meaning: meaningColor, tag: tagColor } = theme().edges;
     for (const e of result.edges) {
       if (!g.hasNode(e.source) || !g.hasNode(e.target)) continue;
       if (e.kind === "link") {
@@ -201,9 +214,9 @@
       edgeProgramClasses: { arrow: EdgeArrowProgram, line: EdgeRectangleProgram },
       defaultEdgeType: "arrow",
       labelRenderedSizeThreshold: s.labelSize,
-      labelColor: { color: css("--text", "#1a1b19") },
-      labelFont: css("--sans", "sans-serif"),
-      labelSize: 12,
+      labelColor: { color: theme().label },
+      labelFont: tokenText("--sans"),
+      labelSize: theme().labelSize,
       enableEdgeEvents: g.size <= EDGE_EVENTS_MAX,
       hideEdgesOnMove: g.size > EDGE_EVENTS_MAX,
       zIndex: true,
@@ -232,7 +245,7 @@
     const res: Record<string, unknown> = { ...attr };
     const h = highlight();
     if (h && graph && h !== node && !graph.areNeighbors(h, node)) {
-      res.color = rgba(css("--muted", "#64675f"), 0.35);
+      res.color = theme().dimmed;
       res.label = "";
       res.zIndex = 0;
     } else if (h) {
@@ -415,7 +428,7 @@
 
   onMount(() => {
     folderInput = folder;
-    const stopWatching = onSchemeChange(recolor);
+    const stopWatching = onThemeChange(recolor);
     return () => {
       stopWatching();
       layout?.kill();
@@ -440,9 +453,9 @@
   });
 </script>
 
-<div class="graph-view">
+<div class="graph-view" data-hush="graph">
   <div class="toolbar" role="toolbar" aria-label="Graph controls">
-    <div class="segmented" role="group" aria-label="Graph">
+    <div data-hush="tabs" class="segmented" role="group" aria-label="Graph">
       <button aria-pressed={s.mode === "local"} onclick={() => setMode("local")}>Local</button>
       <button aria-pressed={s.mode === "global"} onclick={() => setMode("global")}>Global</button>
     </div>
@@ -577,7 +590,7 @@
     padding: 8px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .ctl,
@@ -598,13 +611,13 @@
     width: 72px;
     height: 26px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .ctl select,
   .scope {
     height: 26px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .scope {
@@ -615,7 +628,7 @@
   .val {
     min-width: 2.5em;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
 
@@ -648,7 +661,7 @@
     gap: 6px;
     padding: 8px 10px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--raised);
     box-shadow: var(--shadow);
   }
@@ -660,7 +673,7 @@
     padding: 4px 12px;
     border-bottom: 1px solid var(--border);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
 
@@ -699,10 +712,10 @@
     max-width: 320px;
     padding: 4px 8px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--raised);
     box-shadow: var(--shadow);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     pointer-events: none;
     transform: translateY(var(--tooltip-offset, 64px));
   }

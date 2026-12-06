@@ -281,7 +281,8 @@
     const ticker = setInterval(() => (now = Date.now()), COUNTDOWN_TICK_MS);
     watchModel();
     model.open = () => void openModelSettings();
-    void api.safeMode().then((on) => (safeModeOff = !on), () => {});
+    // Only a plain "no": anything else (a mocked backend in the browser checks) shows no marker.
+    void api.safeMode().then((on) => (safeModeOff = on === false), () => {});
     if (returnsToSecurity()) void openSecuritySettings();
     void loadAutoLock();
     void loadTrashCount();
@@ -855,7 +856,7 @@
   style:--right="{rightColumn}px"
   style:--activity="{activityRow}px"
 >
-  <header>
+  <header data-hush="top-bar">
     <button
       class="ghost icon"
       onclick={() => (showLeft = !showLeft)}
@@ -1033,7 +1034,7 @@
 
   {#if details}
     {#if showRight}
-      <div class="right">
+      <div class="right" data-hush="details">
         {#if opened && summary && meta}
           <MetadataPanel
             {meta}
@@ -1161,7 +1162,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -1199,7 +1200,7 @@
     gap: 6px;
     padding: 4px 8px;
     border-color: transparent;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
     color: var(--warn);
     background: var(--warn-soft);
@@ -1209,7 +1210,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 

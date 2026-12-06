@@ -281,7 +281,7 @@
   });
 </script>
 
-<div class="suggestions">
+<div class="suggestions" data-hush="note-list">
   <div class="head">
     <select
       aria-label="Tag to review"
@@ -295,7 +295,7 @@
     </select>
     {#if tag !== null}
       <div class="bar">
-        <div class="segmented" role="group" aria-label="Order">
+        <div data-hush="tabs" class="segmented" role="group" aria-label="Order">
           <button
             aria-pressed={order === "needsReview"}
             onclick={() => setOrder("needsReview")}
@@ -343,6 +343,7 @@
     {#each notes as n (n.id)}
       <div
         class="row"
+        data-hush="note-row"
         class:selected={n.id === selectedId}
         class:picked={picked.has(n.id)}
         data-id={n.id}
@@ -433,14 +434,14 @@
   }
 
   .training {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .summary,
   .notice,
   .error {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .summary {
@@ -462,7 +463,7 @@
   .empty {
     margin: 0;
     padding: 4px 8px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .row {
@@ -470,7 +471,7 @@
     align-items: flex-start;
     gap: 4px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .row:hover {
@@ -514,7 +515,7 @@
     align-items: center;
     justify-content: center;
     border: 1px solid var(--border-strong);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
   }
 
   .check.on {
@@ -553,14 +554,14 @@
 
   .score {
     flex: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
 
   .folder {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
@@ -570,7 +571,7 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
-    font-size: 13px;
+    font-size: var(--fs-md);
     line-height: 1.35;
     color: var(--text-2);
     overflow-wrap: anywhere;
@@ -612,7 +613,7 @@
     gap: 6px;
     margin: 8px;
     padding: 8px 8px 8px 14px;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--text);
     color: var(--bg);
     user-select: none;
@@ -627,11 +628,11 @@
     gap: 6px;
     padding: 0 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--inverse-button);
     color: var(--bg);
     user-select: none;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .actions button:hover:not(:disabled) {
@@ -642,7 +643,7 @@
     padding: 0 8px;
     background: transparent;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     opacity: 0.85;
   }
 </style>

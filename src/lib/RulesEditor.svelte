@@ -286,7 +286,7 @@
     gap: 0.6rem;
     padding: 0.9rem;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .rule.disabled {
@@ -383,7 +383,7 @@
     display: grid;
     gap: 0.4rem;
     padding: 0.6rem;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--bg);
     font-size: 0.9em;
   }

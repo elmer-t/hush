@@ -125,7 +125,7 @@
     content: "";
     position: absolute;
     inset: 0 3px;
-    border-radius: 1px;
+    border-radius: var(--radius-2xs);
     transition: background 0.12s;
   }
 
@@ -141,7 +141,7 @@
   .handle:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -1px;
-    border-radius: 3px;
+    border-radius: var(--radius-xs);
   }
 
   :global(body.resizing) {

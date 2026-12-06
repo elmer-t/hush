@@ -25,7 +25,7 @@ export const sourceHighlight = HighlightStyle.define([
 /** Source: the monospaced page. */
 export const sourceTheme = EditorView.theme({
   "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--code)" },
-  ".cm-scroller": { fontFamily: "var(--mono)", fontSize: "13px", lineHeight: "1.75" },
+  ".cm-scroller": { fontFamily: "var(--mono)", fontSize: "var(--editor-source-size)", lineHeight: "var(--editor-source-line)" },
   ".cm-content": { padding: "20px 0", caretColor: "var(--text)" },
   ".cm-line": { padding: "0 24px" },
   ".cm-cursor": { borderLeftColor: "var(--text)" },
@@ -40,10 +40,32 @@ export const editorTheme = EditorView.theme({
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": {
     backgroundColor: "var(--text-selection)",
   },
+  // CodeMirror's default colours (#254). It ships a light and a dark set, and the editor
+  // always has the light class, so each default is replaced here from the tokens, with
+  // CodeMirror's own selector: equally specific and later, so it wins in both schemes.
+  // `editorTheme.test.ts` fails when a default is not covered, as after an update.
+  ".cm-content": { caretColor: "var(--text)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--text)" },
+  ".cm-activeLine": { backgroundColor: "var(--hover)" },
+  ".cm-specialChar": { color: "var(--danger)" },
+  ".cm-placeholder": { color: "var(--muted)" },
+  ".cm-selectionMatch": { backgroundColor: "var(--selection-match)" },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "color-mix(in srgb, var(--ok) 30%, transparent)" },
+  "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "color-mix(in srgb, var(--danger) 30%, transparent)" },
+  ".cm-foldPlaceholder": { backgroundColor: "var(--seg)", borderColor: "var(--border)", color: "var(--muted)" },
+  ".cm-gutters": { backgroundColor: "var(--panel)", color: "var(--muted)", borderColor: "var(--border)" },
+  ".cm-activeLineGutter": { backgroundColor: "var(--hover)" },
+  ".cm-highlightSpace": { background: "radial-gradient(circle at 50% 55%, var(--muted) 20%, transparent 0) no-repeat" },
+  ".cm-trailingSpace": { backgroundColor: "color-mix(in srgb, var(--danger) 33%, transparent)" },
+  ".cm-panels-top": { borderBottomColor: "var(--border)" },
+  ".cm-panels-bottom": { borderTopColor: "var(--border)" },
+  ".cm-button": { backgroundImage: "none", backgroundColor: "var(--raised)", borderColor: "var(--border-strong)" },
+  ".cm-button:active": { backgroundImage: "none", backgroundColor: "var(--hover)" },
+  ".cm-textfield": { backgroundColor: "var(--surface)", borderColor: "var(--border-strong)" },
   // Find: the note's find bar drives CodeMirror's search, whose own panel stays hidden.
-  ".cm-panels": { display: "none" },
-  "& .cm-searchMatch": { backgroundColor: "var(--mark)", color: "var(--mark-text)", borderRadius: "2px" },
-  "& .cm-searchMatch.cm-searchMatch-selected": {
+  ".cm-panels": { display: "none", backgroundColor: "var(--panel)", color: "var(--text)" },
+  "& .cm-searchMatch": { backgroundColor: "var(--mark)", color: "var(--mark-text)", borderRadius: "var(--radius-2xs)" },
+  "& .cm-searchMatch-selected, & .cm-searchMatch.cm-searchMatch-selected": {
     backgroundColor: "var(--mark-current)",
     color: "var(--mark-current-text)",
   },

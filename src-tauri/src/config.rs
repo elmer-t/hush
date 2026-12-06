@@ -35,6 +35,10 @@ pub struct AppConfig {
     /// the page has loaded (#239). The theme choice itself lives in the webview's storage.
     #[serde(default)]
     pub window_dark: Option<bool>,
+    /// The page's background (`--bg`, as `#rrggbb`) when the last run ended, for the same
+    /// purpose (#254): a theme can give the page a background other than the built-in two.
+    #[serde(default)]
+    pub window_bg: Option<String>,
     /// Safe mode is off (#255): features that load user-supplied styles into the window
     /// are available, and the page's policy allows remote styles, images and fonts.
     /// Stored as "off" so that a missing key, as in a config written by an older Hush,

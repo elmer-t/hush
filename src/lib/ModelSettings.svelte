@@ -340,13 +340,13 @@
 
   h3 {
     margin: 4px 0 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
 
   p {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .in-use {
@@ -356,7 +356,7 @@
     padding: 12px 14px;
     border: 1px solid var(--accent);
     border-left-width: 4px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--accent-soft);
     color: var(--accent-soft-text);
   }
@@ -366,7 +366,7 @@
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-    font-size: 15px;
+    font-size: var(--fs-lg);
   }
 
   .in-use dt {
@@ -398,12 +398,12 @@
   .badge {
     flex: none;
     padding: 1px 7px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--accent);
     color: var(--accent-text);
     user-select: none;
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: var(--fs-2xs);
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -424,7 +424,7 @@
     grid-template-columns: max-content 1fr;
     gap: 4px 12px;
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .current div {
@@ -442,7 +442,7 @@
 
   .mono {
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .models {
@@ -452,7 +452,7 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .models li {
@@ -462,7 +462,7 @@
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-left-width: 4px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .models li.selected {
@@ -487,7 +487,7 @@
 
   .models li > .muted,
   .models li > .error {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .unavailable {
@@ -509,13 +509,13 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .bar {
     flex: 0 0 160px;
     height: 6px;
-    border-radius: 3px;
+    border-radius: var(--radius-xs);
     background: var(--border);
     overflow: hidden;
   }

@@ -12,7 +12,7 @@
 <style>
   .read-mark {
     flex: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 </style>

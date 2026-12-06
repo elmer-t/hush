@@ -15,7 +15,7 @@
 </script>
 
 <!-- A collapsible section of the details panel. -->
-<section aria-label={title}>
+<section aria-label={title} data-hush="details-section">
   <button class="ghost head" aria-expanded={open} onclick={() => ontoggle(!open)}>
     <Icon name={open ? "chevronDown" : "chevronRight"} size={14} strokeWidth={2} />
     <h2>{title}</h2>
@@ -45,20 +45,20 @@
 
   h2 {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
 
   .badge {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: normal;
     color: var(--muted);
   }
 
   section :global(p) {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   section :global(ul) {

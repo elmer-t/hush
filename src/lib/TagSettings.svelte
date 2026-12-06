@@ -207,13 +207,13 @@
 
   h3 {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
 
   p {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .list {
@@ -238,13 +238,13 @@
   }
 
   .tag {
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
     overflow-wrap: anywhere;
   }
 
   .count {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .review {
@@ -260,7 +260,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .rare summary {
@@ -271,7 +271,7 @@
 
   input {
     min-height: 32px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   form {

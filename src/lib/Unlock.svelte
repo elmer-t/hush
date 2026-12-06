@@ -187,7 +187,7 @@
   {/if}
 {/snippet}
 
-<main>
+<main data-hush="unlock">
   <h1 class="brand">
     <img src={appIcon} alt="Hush" width="96" height="96" />
   </h1>
@@ -370,7 +370,7 @@
     flex-direction: column;
     gap: 20px;
     padding: 28px;
-    border-radius: 14px;
+    border-radius: var(--radius-2xl);
     box-shadow: var(--shadow);
   }
 
@@ -387,7 +387,7 @@
 
   h2 {
     margin: 0;
-    font-size: 20px;
+    font-size: var(--fs-2xl);
     font-weight: 600;
   }
 
@@ -414,7 +414,7 @@
     justify-content: flex-start;
     gap: 12px;
     padding: 10px 12px;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: transparent;
     text-align: left;
     white-space: normal;
@@ -449,7 +449,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 
@@ -464,7 +464,7 @@
   }
 
   .field > label {
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 500;
     color: var(--text);
   }
@@ -476,7 +476,7 @@
     height: 40px;
     padding: 0 4px 0 12px;
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--surface);
   }
 
@@ -496,7 +496,7 @@
     border: none;
     outline: none;
     background: transparent;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     letter-spacing: 0.1em;
   }
 
@@ -504,7 +504,7 @@
   .row input {
     min-height: 38px;
     padding: 0 12px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   input.tall {
@@ -519,7 +519,7 @@
   .row input {
     flex: 1;
     min-width: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .row button {
@@ -532,7 +532,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .no-recovery {
@@ -540,7 +540,7 @@
     flex-direction: column;
     gap: 10px;
     padding: 14px;
-    border-radius: 10px;
+    border-radius: var(--radius-xl);
     background: var(--danger-soft);
   }
 
@@ -560,18 +560,18 @@
     align-items: center;
     gap: 10px;
     padding-left: 26px;
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text);
   }
 
   .submit {
     min-height: 42px;
-    font-size: 15px;
+    font-size: var(--fs-lg);
   }
 
   .back {
     align-self: center;
-    font-size: 13px;
+    font-size: var(--fs-md);
     text-decoration: underline;
   }
 
@@ -592,7 +592,7 @@
     margin: 0;
     max-width: 440px;
     text-align: center;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
   .upgrade {

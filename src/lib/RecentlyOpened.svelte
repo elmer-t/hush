@@ -34,7 +34,7 @@
   });
 </script>
 
-<section class="recent" aria-label="Recently opened">
+<section class="recent" data-hush="note-list" aria-label="Recently opened">
   <button class="heading" aria-expanded={!collapsed} onclick={ontoggle}>
     <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={14} strokeWidth={2} />
     <span class="label">Recently opened</span>
@@ -45,6 +45,7 @@
       {#each notes as note (note.id)}
         <li>
           <button
+            data-hush="note-row"
             class="row"
             data-id={note.id}
             class:selected={note.id === selectedId}
@@ -93,14 +94,14 @@
   }
 
   .label {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
   }
 
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
   }
 
@@ -124,10 +125,10 @@
     min-height: 0;
     padding: 0 8px;
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: none;
     color: inherit;
-    font-size: 13.5px;
+    font-size: var(--fs-row);
     text-align: left;
     cursor: default;
   }
@@ -169,7 +170,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
 

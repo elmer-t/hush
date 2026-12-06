@@ -457,7 +457,7 @@
 </script>
 
 <div class="frame" bind:this={root}>
-<div class="settings">
+<div class="settings" data-hush="settings">
   <nav class="menu" aria-label="Settings sections">
     <h1>Settings</h1>
     <ul>
@@ -473,7 +473,7 @@
   </nav>
 
   <div class="sections">
-    <section id="settings-general" aria-labelledby="settings-general-h">
+    <section data-hush="settings-section" id="settings-general" aria-labelledby="settings-general-h">
       <h2 id="settings-general-h" tabindex="-1"><span class="num" aria-hidden="true">01</span>General</h2>
       <div class="card">
         <h3>Vault icon</h3>
@@ -487,7 +487,7 @@
 
       <div class="card">
         <h3 id="theme-h">Theme</h3>
-        <div class="segmented" role="group" aria-labelledby="theme-h">
+        <div data-hush="tabs" class="segmented" role="group" aria-labelledby="theme-h">
           {#each THEMES as t (t.value)}
             <button type="button" aria-pressed={theme === t.value} onclick={() => chooseTheme(t.value)}>{t.label}</button>
           {/each}
@@ -533,7 +533,7 @@
       </form>
     </section>
 
-    <section id="settings-security" aria-labelledby="settings-security-h">
+    <section data-hush="settings-section" id="settings-security" aria-labelledby="settings-security-h">
       <h2 id="settings-security-h" tabindex="-1"><span class="num" aria-hidden="true">02</span>Security</h2>
       <div class="card" data-safe-mode={safeMode === null ? undefined : safeMode ? "on" : "off"}>
         <h3>Safe mode</h3>
@@ -626,18 +626,18 @@
       </div>
     </section>
 
-    <section id="settings-tags" aria-labelledby="settings-tags-h">
+    <section data-hush="settings-section" id="settings-tags" aria-labelledby="settings-tags-h">
       <h2 id="settings-tags-h" tabindex="-1"><span class="num" aria-hidden="true">03</span>Tags</h2>
       <TagSettings onreview={onreviewtag} />
     </section>
 
     <!-- The id is what "why is this off" links scroll to (Workspace.openModelSettings). -->
-    <section id="model-settings" aria-labelledby="model-settings-h">
+    <section data-hush="settings-section" id="model-settings" aria-labelledby="model-settings-h">
       <h2 id="model-settings-h" tabindex="-1"><span class="num" aria-hidden="true">04</span>Model</h2>
       <ModelSettings />
     </section>
 
-    <section id="settings-indexing" aria-labelledby="settings-indexing-h">
+    <section data-hush="settings-section" id="settings-indexing" aria-labelledby="settings-indexing-h">
       <h2 id="settings-indexing-h" tabindex="-1"><span class="num" aria-hidden="true">05</span>Indexing</h2>
       <div class="card">
         <p class="muted">
@@ -658,7 +658,7 @@
       </div>
     </section>
 
-    <section id="settings-trash" aria-labelledby="settings-trash-h">
+    <section data-hush="settings-section" id="settings-trash" aria-labelledby="settings-trash-h">
       <h2 id="settings-trash-h" tabindex="-1"><span class="num" aria-hidden="true">06</span>Trash</h2>
       <form class="card" onsubmit={saveTrashDays}>
         <label>
@@ -679,7 +679,7 @@
       </form>
     </section>
 
-    <section id="settings-storage" aria-labelledby="settings-storage-h">
+    <section data-hush="settings-section" id="settings-storage" aria-labelledby="settings-storage-h">
       <h2 id="settings-storage-h" tabindex="-1"><span class="num" aria-hidden="true">07</span>Storage</h2>
       <div class="card compact">
         <h3>Compact vault</h3>
@@ -736,7 +736,7 @@
       </div>
     </section>
 
-    <section id="settings-about" aria-labelledby="settings-about-h">
+    <section data-hush="settings-section" id="settings-about" aria-labelledby="settings-about-h">
       <h2 id="settings-about-h" tabindex="-1"><span class="num" aria-hidden="true">08</span>About</h2>
       <div class="card">
         <h3>Hush{version ? ` ${version}` : ""}</h3>
@@ -779,7 +779,7 @@
 </div>
 
 <!-- Modal, so nothing else is clicked while the vault is held; Escape doesn't close it. -->
-<dialog
+<dialog data-hush="dialog"
   class="compacting"
   bind:this={compactDialog}
   aria-labelledby="compacting-title"
@@ -819,7 +819,7 @@
 
   h1 {
     margin: 0;
-    font-size: 22px;
+    font-size: var(--fs-3xl);
     font-weight: 600;
     letter-spacing: -0.01em;
   }
@@ -839,9 +839,9 @@
     gap: 10px;
     padding: 6px 10px;
     border-left: 2px solid transparent;
-    border-radius: 0 6px 6px 0;
+    border-radius: 0 var(--radius-md) var(--radius-md) 0;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
     text-decoration: none;
   }
 
@@ -859,7 +859,7 @@
 
   .num {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 400;
     color: var(--muted);
   }
@@ -889,7 +889,7 @@
     margin: 0;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--border-strong);
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -916,13 +916,13 @@
 
   h3 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
 
   label > input {
     min-height: 36px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
   }
 
   .new-passphrase {
@@ -935,13 +935,13 @@
     flex-direction: row;
     align-items: center;
     gap: 10px;
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text);
   }
 
   p {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .actions {
@@ -965,13 +965,13 @@
   }
 
   .sizes dt {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
   .sizes dd {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-variant-numeric: tabular-nums;
   }
 
@@ -980,7 +980,7 @@
     max-width: 420px;
     padding: 24px;
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: var(--radius-2xl);
     background: var(--raised);
     color: var(--text);
     box-shadow: var(--shadow);
@@ -1001,7 +1001,7 @@
     margin: 0;
     padding: 0;
     border: 0;
-    font-size: 17px;
+    font-size: var(--fs-xl);
     font-weight: 600;
     letter-spacing: normal;
     text-transform: none;
@@ -1010,20 +1010,20 @@
   dialog.compacting .elapsed {
     margin: 12px 0;
     font-family: var(--mono);
-    font-size: 28px;
+    font-size: var(--fs-5xl);
     font-variant-numeric: tabular-nums;
   }
 
   .families {
     border-collapse: collapse;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-variant-numeric: tabular-nums;
   }
 
   .families caption {
     text-align: left;
     padding-bottom: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 
   .families th,
@@ -1042,7 +1042,7 @@
 
   .families thead th {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
   }
 
@@ -1052,11 +1052,11 @@
     padding: 12px 14px;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--bg);
     color: var(--text-2);
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -1091,7 +1091,7 @@
     .menu a {
       border-left: 0;
       border-bottom: 2px solid transparent;
-      border-radius: 6px 6px 0 0;
+      border-radius: var(--radius-md) var(--radius-md) 0 0;
     }
 
     .menu a[aria-current="true"] {

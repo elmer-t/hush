@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { refuseRemoteContent } from "$lib/remoteContent";
 import type { Mermaid, MermaidConfig } from "mermaid";
+import { hexText, rgbaText, tokenColor, tokenText } from "$lib/color";
 import { currentScheme } from "$lib/theme";
 
 /**
@@ -69,37 +70,41 @@ function guardLabels() {
   labelsGuarded = true;
 }
 
-function token(style: CSSStyleDeclaration, name: string): string {
-  return style.getPropertyValue(name).trim();
+/**
+ * A colour token in a form mermaid's colour maths reads: it takes hex and `rgb()`, and
+ * throws or falls back on `oklch()` and `color-mix()`, which a token may hold (#254).
+ */
+function color(name: string): string {
+  const value = tokenColor(name);
+  return value.a === 1 ? hexText(value) : rgbaText(value);
 }
 
 /** The base theme filled in from the app's CSS tokens, read now, so a restyle changes diagrams too. */
 export function readTheme(): Theme {
-  const style = getComputedStyle(document.documentElement);
-  const font = token(style, "--sans");
+  const font = tokenText("--sans");
   const variables: Record<string, string | boolean> = {
     darkMode: currentScheme() === "dark",
-    background: token(style, "--surface"),
+    background: color("--surface"),
     fontFamily: font,
-    fontSize: "14px",
-    textColor: token(style, "--text"),
-    lineColor: token(style, "--text-2"),
-    primaryColor: token(style, "--accent-soft"),
-    primaryTextColor: token(style, "--accent-soft-text"),
-    primaryBorderColor: token(style, "--accent"),
-    secondaryColor: token(style, "--panel"),
-    secondaryTextColor: token(style, "--text"),
-    secondaryBorderColor: token(style, "--border-strong"),
-    tertiaryColor: token(style, "--code"),
-    tertiaryTextColor: token(style, "--text"),
-    tertiaryBorderColor: token(style, "--border"),
-    noteBkgColor: token(style, "--warn-soft"),
-    noteTextColor: token(style, "--text"),
-    noteBorderColor: token(style, "--warn"),
-    errorBkgColor: token(style, "--danger-soft"),
-    errorTextColor: token(style, "--danger"),
+    fontSize: tokenText("--fs-base"),
+    textColor: color("--text"),
+    lineColor: color("--text-2"),
+    primaryColor: color("--accent-soft"),
+    primaryTextColor: color("--accent-soft-text"),
+    primaryBorderColor: color("--accent"),
+    secondaryColor: color("--panel"),
+    secondaryTextColor: color("--text"),
+    secondaryBorderColor: color("--border-strong"),
+    tertiaryColor: color("--code"),
+    tertiaryTextColor: color("--text"),
+    tertiaryBorderColor: color("--border"),
+    noteBkgColor: color("--warn-soft"),
+    noteTextColor: color("--text"),
+    noteBorderColor: color("--warn"),
+    errorBkgColor: color("--danger-soft"),
+    errorTextColor: color("--danger"),
   };
-  // A missing token would make mermaid's colour maths throw; its own default is used instead.
+  // A missing font or size token: mermaid's own default is used instead.
   for (const [k, v] of Object.entries(variables)) if (v === "") delete variables[k];
   return { key: JSON.stringify(variables), variables, font };
 }

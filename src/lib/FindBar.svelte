@@ -56,7 +56,7 @@
 
 <!-- Esc from any of its controls bubbles up here. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="find" role="search" aria-label="Find in note" onkeydown={barKeydown}>
+<div class="find" data-hush="find-bar" role="search" aria-label="Find in note" onkeydown={barKeydown}>
   <div class="row">
     <button
       class="ghost small icon"
@@ -153,7 +153,7 @@
     height: 28px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: var(--surface);
     color: var(--muted);
   }
@@ -172,12 +172,12 @@
     outline: none;
     background: transparent;
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 
   .count {
     flex: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -196,10 +196,10 @@
     min-height: 28px;
     padding: 0;
     border-color: transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
   }
 
