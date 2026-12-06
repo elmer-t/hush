@@ -1,8 +1,8 @@
 //! Custom themes (#256): style files of the user's own, in `themes/` beside
 //! `config.json`. Per device and outside any vault, so a vault someone hands you
 //! cannot restyle your Hush. Available only while safe mode is off
-//! ([`crate::safe_mode`]): every function here that reads or writes the folder is
-//! called by a command that first asks [`crate::config::Config::require_unsafe`].
+//! ([`crate::safe_mode`]): the methods on [`Config`] below are the only way in for
+//! commands, and none of them reads or writes the folder while safe mode is on.
 //!
 //! The page gets a theme's text through `read_theme` and no file access of its own.
 
@@ -19,23 +19,38 @@ use crate::safe_mode::SafeModeOn;
 pub const FOLDER: &str = "themes";
 /// The largest theme that is read. A stylesheet beyond this is a mistake or an attack.
 pub const MAX_BYTES: u64 = 1024 * 1024;
+/// What a theme file's name ends with, in any case.
 const EXTENSION: &str = ".css";
+/// The starter theme's name, without the extension.
 const STARTER: &str = "starter";
+/// Names Windows keeps for devices, whatever extension follows: opening `NUL.css`
+/// opens the device, not a file.
+const DEVICE_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4",
+    "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
 /// The app's own stylesheet: the starter theme lists the tokens it declares.
 const APP_CSS: &str = include_str!("../../src/app.css");
 
+/// Why a theme was not listed, read, kept or made.
 #[derive(Debug, thiserror::Error)]
 pub enum ThemeError {
+    /// Not a bare `*.css` file name; see [`is_theme_name`].
     #[error("“{0}” is not the name of a theme file")]
     BadName(String),
+    /// No such file, not a file, or a link that leads out of the folder.
     #[error("the theme “{0}” is not in the themes folder")]
     Missing(String),
+    /// Over [`MAX_BYTES`].
     #[error("the theme “{0}” is larger than 1 MB")]
     TooLarge(String),
+    /// Not UTF-8.
     #[error("the theme “{0}” is not text (UTF-8)")]
     NotText(String),
+    /// The folder or a file in it could not be read or written.
     #[error("could not use the themes folder: {0}")]
     Io(#[from] io::Error),
+    /// Themes are a gated feature (#255).
     #[error(transparent)]
     SafeModeOn(#[from] SafeModeOn),
 }
@@ -57,6 +72,7 @@ pub struct ThemeState {
 }
 
 impl Config {
+    /// The themes folder of this config.
     fn themes(&self) -> PathBuf {
         folder(self.path())
     }
@@ -116,11 +132,15 @@ pub fn folder(config_path: &Path) -> PathBuf {
     config_path.parent().unwrap_or(Path::new("")).join(FOLDER)
 }
 
-/// Whether `name` is a bare `*.css` file name: no folder, no drive, no `..`, nothing
-/// hidden. The only kind of name a theme is ever read by.
+/// Whether `name` is a bare `*.css` file name: no folder, no drive or stream (`:`), no
+/// `..`, nothing hidden, no Windows device name. The only kind of name a theme is ever
+/// read by.
 pub fn is_theme_name(name: &str) -> bool {
     let stem_len = name.len().saturating_sub(EXTENSION.len());
+    // Windows takes the part before the first dot, without trailing spaces, as the device.
+    let device = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
     name.len() <= 255
+        && !DEVICE_NAMES.contains(&device.as_str())
         && stem_len > 0
         && name.is_char_boundary(stem_len)
         && name[stem_len..].eq_ignore_ascii_case(EXTENSION)
@@ -157,12 +177,22 @@ pub fn read(dir: &Path, name: &str) -> Result<String, ThemeError> {
     if !is_theme_name(name) {
         return Err(ThemeError::BadName(name.to_string()));
     }
-    let path = inside(dir, name).filter(|path| path.is_file()).ok_or_else(|| ThemeError::Missing(name.to_string()))?;
-    if fs::metadata(&path)?.len() > MAX_BYTES {
+    let missing = || ThemeError::Missing(name.to_string());
+    let path = inside(dir, name).ok_or_else(missing)?;
+    // One handle for the checks and the read, so they are about the same file. The path
+    // was resolved a moment ago; someone who can swap files in this folder between the
+    // two steps can also just write a theme into it, so that gap is left.
+    let file = fs::File::open(&path).map_err(|_| missing())?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(missing());
+    }
+    if meta.len() > MAX_BYTES {
         return Err(ThemeError::TooLarge(name.to_string()));
     }
-    let bytes = fs::read(&path)?;
-    // The size again: the file may have grown since it was measured.
+    // One byte past the cap is enough to know the file grew since it was measured.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    io::Read::read_to_end(&mut io::Read::take(file, MAX_BYTES + 1), &mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ThemeError::TooLarge(name.to_string()));
     }
@@ -324,13 +354,14 @@ mod tests {
 
     #[test]
     fn only_a_bare_css_file_name_is_a_theme_name() {
-        for good in ["a.css", "My theme.css", "night-2.CSS", "ünï.css"] {
+        for good in ["a.css", "My theme.css", "night-2.CSS", "ünï.css", "console.css", "com10.css", "nully.css"] {
             assert!(is_theme_name(good), "{good}");
         }
         let long = format!("{}.css", "a".repeat(300));
         for bad in [
             "", ".css", "a", "a.txt", "a.css.txt", "../config.json", "..\\a.css", "../a.css", "sub/a.css", "sub\\a.css", "/etc/a.css",
-            "C:\\a.css", "C:a.css", "a..css", ".hidden.css", "a\0.css", "a\n.css", long.as_str(),
+            "C:\\a.css", "C:a.css", "a..css", ".hidden.css", "a\0.css", "a\n.css", long.as_str(), "a.css:stream", "a.css:stream.css", "NUL.css",
+            "con.css", "COM1.css", "lpt9.tar.css", "aux .css",
         ] {
             assert!(!is_theme_name(bad), "{bad:?}");
         }

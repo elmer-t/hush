@@ -5,6 +5,8 @@ import type { ThemeState } from "$lib/api";
 let files: Record<string, string>;
 let state: ThemeState;
 const kept: (string | null)[] = [];
+/** What storing the choice waits for: resolved at once, unless a test holds or fails it. */
+let storing: Promise<void> = Promise.resolve();
 vi.mock("$lib/api", () => ({
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
@@ -15,6 +17,7 @@ vi.mock("$lib/api", () => ({
       return files[name];
     },
     keepTheme: async (name: string | null) => {
+      await storing;
       kept.push(name);
       state = { ...state, chosen: name, paused: false };
     },
@@ -23,7 +26,7 @@ vi.mock("$lib/api", () => ({
 const themeChanged = vi.fn();
 vi.mock("$lib/theme", () => ({ themeChanged: () => themeChanged() }));
 
-const { KEEP_SECONDS, STYLE_ID, chooseNoTheme, keepTheme, remoteHosts, revertTheme, startUserTheme, stopUserTheme, tryTheme, userTheme } = await import(
+const { KEEP_SECONDS, STYLE_ID, chooseNoTheme, keepTheme, remoteHosts, startUserTheme, stopUserTheme, tryTheme, userTheme } = await import(
   "$lib/userTheme.svelte"
 );
 
@@ -46,6 +49,7 @@ beforeEach(() => {
   files = { "night.css": ":root { --bg: black; }", "day.css": ":root { --bg: white; }" };
   state = { safeMode: false, themes: ["day.css", "night.css"], chosen: null, paused: false, folder: "/config/themes" };
   kept.length = 0;
+  storing = Promise.resolve();
   themeChanged.mockClear();
   stopUserTheme();
   themeChanged.mockClear();
@@ -64,6 +68,12 @@ describe("remoteHosts", () => {
     ['@font-face { src: url("https://b.example/f.woff2"), url(https://a.example/f.woff) }', ["a.example", "b.example"]],
     [".a { background: image-set('https://set.example/p.png' 1x) }", ["set.example"]],
     [".a{background:url(HTTPS://Up.Example/p.png)} .b{background:url(https://up.example/q.png)}", ["up.example"]],
+    // Read as a browser reads a URL, not as text.
+    [".a{background:url(https://user@real.example/x.png)}", ["real.example"]],
+    [".a{background:url(https:noslash.example/x.png)}", ["noslash.example"]],
+    [".a{background:url(https://[2001:db8::1]/x.png)}", ["[2001:db8::1]"]],
+    [".a{background:url( https://spaced.example/x.png )}", ["spaced.example"]],
+    ['.a{content:"/*"} .b{background:url(https://after.example/x.png)}', ["after.example"]],
   ])("finds the hosts in %s", (css, hosts) => {
     expect(remoteHosts(css)).toEqual(hosts);
   });
@@ -74,6 +84,9 @@ describe("remoteHosts", () => {
     ".a { background: url(#x); mask: url('img/local.png') }",
     "/* from https://example.com/theme */ .a { color: red }",
     '@font-face { font-family: x; src: url("data:font/woff2;base64,d09GMgABAAAAA//8=") }',
+    // An embedded SVG names its namespace; that is not a load.
+    ".a { background: url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>\") }",
+    '.a::after { content: "a//b"; } .b::after { content: "see http" }',
   ])("finds none in %s", (css) => {
     expect(remoteHosts(css)).toEqual([]);
   });
@@ -162,7 +175,7 @@ describe("trying a theme", () => {
 
   it("reverts at once when the user says so", async () => {
     await tryTheme("night.css");
-    await revertTheme();
+    await chooseNoTheme();
     expect(style()).toBeUndefined();
     expect(kept).toEqual([null]);
     vi.advanceTimersByTime(KEEP_SECONDS * 2000);
@@ -186,6 +199,62 @@ describe("trying a theme", () => {
     await expect(tryTheme("gone.css")).rejects.toThrow("gone.css");
     expect(style()?.textContent).toBe(files["day.css"]);
     expect(userTheme.trial).toBeNull();
+  });
+});
+
+describe("answers and the countdown do not cross", () => {
+  /** Holds every write of the choice until released. */
+  function hold() {
+    let release!: () => void;
+    let fail!: (e: Error) => void;
+    storing = new Promise<void>((resolve, reject) => ((release = resolve), (fail = reject)));
+    return { release, fail };
+  }
+
+  it("stops counting when Keep is pressed, not when the choice has been stored", async () => {
+    await tryTheme("night.css");
+    const { release } = hold();
+    const keeping = keepTheme();
+    await vi.advanceTimersByTimeAsync(KEEP_SECONDS * 2000);
+    expect(style()?.textContent).toBe(files["night.css"]);
+    release();
+    await keeping;
+    expect(kept).toEqual(["night.css"]);
+    expect(userTheme.trial).toBeNull();
+  });
+
+  it("a late Keep does not end the trial of the theme chosen after it", async () => {
+    await tryTheme("night.css");
+    const { release } = hold();
+    const keeping = keepTheme();
+    await tryTheme("day.css");
+    release();
+    await keeping;
+    expect(userTheme.trial).toMatchObject({ name: "day.css" });
+    storing = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(KEEP_SECONDS * 1000);
+    expect(style()).toBeUndefined();
+    expect(kept.at(-1)).toBeNull();
+  });
+
+  it("removes the theme when Keep cannot be stored", async () => {
+    await tryTheme("night.css");
+    const { fail } = hold();
+    const keeping = keepTheme();
+    fail(new Error("could not save app config"));
+    await expect(keeping).rejects.toThrow("app config");
+    expect(style()).toBeUndefined();
+    expect(userTheme.trial).toBeNull();
+    expect(userTheme.applied).toBeNull();
+  });
+
+  it("says so when the countdown ends and that cannot be stored", async () => {
+    await tryTheme("night.css");
+    storing = Promise.reject(new Error("could not save app config"));
+    storing.catch(() => {});
+    await vi.advanceTimersByTimeAsync(KEEP_SECONDS * 1000);
+    expect(style()).toBeUndefined();
+    expect(userTheme.notice).toContain("could not save app config");
   });
 });
 

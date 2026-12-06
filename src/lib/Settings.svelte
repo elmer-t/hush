@@ -90,7 +90,10 @@
   let themeStatus = $state("");
   let themeError = $state("");
   const themesOn = $derived(themes?.safeMode === false);
+  // While a theme is on trial the question is answered first: no second theme under it.
+  const themeLocked = $derived(!themesOn || themeBusy || userTheme.trial !== null);
 
+  /** Asks the app for the themes folder as it is now. */
   async function loadThemes() {
     themes = await api.themeState().catch(() => null);
   }
@@ -532,7 +535,7 @@
             Custom theme
             <select
               value={userTheme.applied ?? ""}
-              disabled={!themesOn || themeBusy}
+              disabled={themeLocked}
               onchange={(e) => chooseCustomTheme(e.currentTarget.value)}
             >
               <option value="">None</option>
@@ -542,9 +545,9 @@
             </select>
           </label>
           <div class="actions start">
-            <button type="button" disabled={!themesOn || themeBusy} onclick={openThemesFolder}>Open themes folder</button>
-            <button type="button" disabled={!themesOn || themeBusy} onclick={reloadThemes}>Reload</button>
-            <button type="button" disabled={!themesOn || themeBusy} onclick={createStarterTheme}>Create starter theme</button>
+            <button type="button" disabled={themeLocked} onclick={openThemesFolder}>Open themes folder</button>
+            <button type="button" disabled={themeLocked} onclick={reloadThemes}>Reload</button>
+            <button type="button" disabled={themeLocked} onclick={createStarterTheme}>Create starter theme</button>
           </div>
           {#if themes && !themesOn}
             <p class="muted">

@@ -12,17 +12,21 @@
 // built app (verify-hush on Windows). What is checked here is that a theme without remote
 // content makes no request, and that the hosts of one with remote content are named.
 const { chromium } = require("playwright");
+const fs = require("node:fs");
+const path = require("node:path");
 const URL = process.env.HUSH_DEV_URL || process.env.DEV_URL || "http://127.0.0.1:1420/";
 const SHOTS = process.argv[2];
 
 const NOTE = ["# Alpha", "", "Some text with a [link](https://example.com) in it.", "", "```mermaid", "flowchart TD", "  A[Start] --> B[Done]", "```", ""].join("\n");
 // A 1×1 PNG, as a theme may embed one.
 const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+// A real font, embedded the way a theme that works offline carries one.
+const FONT = fs.readFileSync(path.join(__dirname, "../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2")).toString("base64");
 const FILES = {
   // Tokens only: recolours everything.
   "tokens.css": ':root { --bg: #102030; --panel: #182838; --surface: #203040; --text: #f0e0d0; --accent: #ff8800; }\n:root[data-theme="dark"] { --bg: #201008; }',
   // Structure, without !important: order, a property the component sets, an embedded image.
-  "structure.css": `[data-hush="top-bar"] { order: 5; letter-spacing: 3px; }\n[data-hush="note-row"] { height: 41px; }\n[data-hush="settings"] { background-image: url(${PIXEL}); }\n[data-hush="editor"] .cm-content { font-family: "Courier New", monospace; }`,
+  "structure.css": `[data-hush="top-bar"] { order: 5; letter-spacing: 3px; }\n[data-hush="note-row"] { height: 41px; }\n[data-hush="settings"] { background-image: url(${PIXEL}); }\n@font-face { font-family: "Theme Font"; src: url(data:font/woff2;base64,${FONT}) format("woff2"); }\n[data-hush="editor"] .cm-content { font-family: "Theme Font", monospace; }`,
   "hides-all.css": "* { display: none }",
   "online.css": '@import url("https://styles.example/base.css");\nbody { background-image: url(https://images.example/bg.png); }\n@font-face { font-family: Remote; src: url(https://fonts.example/f.woff2); }\nbody { font-family: Remote, sans-serif; }',
 };
@@ -87,6 +91,8 @@ function backend({ note, setup }) {
         if (!state("check.answer", false)) return now;
       }
       keep("check.safe", on);
+      // As `AppConfig::set_safe_mode` does: going on pauses a chosen theme.
+      if (on) keep("check.paused", state("check.chosen", null) !== null);
       log(`safe mode ${on ? "on" : "off"}`);
       setTimeout(() => location.reload(), 30);
       return on;
@@ -207,7 +213,6 @@ async function main() {
     await page.locator('header button[aria-pressed]', { hasText: "Graph" }).click();
     await page.locator('[data-hush="graph"]').waitFor();
     await page.waitForTimeout(400);
-    if (scheme === "light") await shot(page, "theme-tokens-graph");
     await page.locator('header button[aria-pressed]', { hasText: "Graph" }).click();
     if (scheme === "light") await shot(page, "theme-tokens-note");
     check(`${scheme}: a theme without remote content made no request to another host`, remote.length === 0, remote.join(", "));
@@ -238,7 +243,12 @@ async function main() {
     await question(page).getByRole("button", { name: "Keep theme" }).click();
     await page.locator('header button[aria-label="Settings"]').click();
     await page.locator("main .cm-content").waitFor();
-    check("structure: the editor takes the font", /Courier New/.test(await color(page, "main .cm-content", "fontFamily")), await color(page, "main .cm-content", "fontFamily"));
+    check("structure: the editor takes the font family", /Theme Font/.test(await color(page, "main .cm-content", "fontFamily")), await color(page, "main .cm-content", "fontFamily"));
+    const font = await page.evaluate(async () => {
+      await document.fonts.load('14px "Theme Font"');
+      return [...document.fonts].filter((f) => f.family.replace(/"/g, "") === "Theme Font").map((f) => f.status).join();
+    });
+    check("structure: the font embedded as a data: @font-face is loaded", font === "loaded", font);
     check("structure: no request to another host", remote.length === 0, remote.join(", "));
     await shot(page, "theme-structure");
     await ctx.close();
@@ -335,6 +345,24 @@ async function main() {
     await select(page).selectOption("tokens.css");
     await question(page).waitFor();
     check("paused: choosing it again asks the keep question", true);
+    await ctx.close();
+  }
+  // Turning safe mode on with a theme applied removes it at once; turning it off again does not bring it back.
+  {
+    const { ctx, page } = await open({ "check.chosen": "tokens.css", "check.answer": true });
+    await page.waitForFunction(() => document.getElementById("hush-user-theme"));
+    await openSettings(page);
+    const toggle = page.getByRole("switch", { name: "Safe mode" });
+    await toggle.click();
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]").includes("safe mode on") && !document.getElementById("hush-user-theme"));
+    await page.locator('[data-custom-themes="off"]').waitFor();
+    const reads = (await log(page)).filter((l) => l.startsWith("read")).length;
+    check("safe mode turned on: the theme is gone from the page", (await theme(page)) === null);
+    check("safe mode turned on: the stored choice is kept", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("check.chosen")))) === "tokens.css");
+    await toggle.click();
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("check.log") ?? "[]").includes("safe mode off"));
+    await page.locator("[data-paused-theme]").waitFor();
+    check("safe mode off again: the theme is offered, not applied or read", (await theme(page)) === null && (await log(page)).filter((l) => l.startsWith("read")).length === reads);
     await ctx.close();
   }
   // The file is gone.

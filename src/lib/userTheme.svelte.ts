@@ -29,26 +29,45 @@ export const userTheme = $state<{
   notice: string;
 }>({ applied: null, trial: null, notice: "" });
 
-const REMOTE = /(?:\bhttps?:)?\/\/([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d+)?)/gi;
+/** A base on a scheme no theme URL has: `https:host/x` against an `https:` base would read as a path. */
+const BASE = "ftp://local.invalid/";
+/** A comment, a quoted string, or a `url(` with an unquoted value: the places a URL can be. */
+const CSS_VALUE = /\/\*[\s\S]*?(?:\*\/|$)|"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'|url\(\s*([^"')\s][^)]*)\)/gi;
 
 /**
- * The hosts `css` names in a remote URL (`https://host`, `http://host`, `//host`), sorted.
- * Comments and `data:` URLs are left out. This reads the text, not the CSS: a theme can
- * write a URL so that it is missed here (with escapes), so an empty answer is no promise.
+ * The hosts `css` loads from: every `url(…)` and every quoted string (`@import "…"`,
+ * `image-set("…")`) that is an `http:`, `https:` or `//host` URL, read the way a browser
+ * reads a URL. Sorted. Comments and `data:` URLs name nothing. This reads the text, not the
+ * CSS: a theme can write a URL so that it is missed here (CSS escapes, for one), so an
+ * empty answer is no promise.
  */
 export function remoteHosts(css: string): string[] {
-  const text = css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\bdata:[^)'"\s]*/gi, " ");
   const hosts = new Set<string>();
-  for (const match of text.matchAll(REMOTE)) hosts.add(match[1].toLowerCase());
+  for (const match of css.matchAll(CSS_VALUE)) {
+    const value = (match[1] ?? match[2] ?? match[3])?.trim();
+    if (value === undefined || !/^(?:https?:|\/\/)/i.test(value)) continue;
+    try {
+      const host = new URL(value, BASE).host;
+      if (host && host !== "local.invalid") hosts.add(host);
+    } catch {
+      // Not a URL a browser would load.
+    }
+  }
   return [...hosts].sort();
 }
 
 let ticker: ReturnType<typeof setInterval> | null = null;
 let deadline = 0;
+/** Counts trials, so an answer that arrives late is not taken for the trial that followed. */
+let trials = 0;
 
-function endTrial() {
+function stopCountdown() {
   if (ticker !== null) clearInterval(ticker);
   ticker = null;
+}
+
+function endTrial() {
+  stopCountdown();
   userTheme.trial = null;
 }
 
@@ -101,32 +120,55 @@ export async function startUserTheme(): Promise<void> {
 export async function tryTheme(name: string): Promise<void> {
   const css = await api.readTheme(name);
   endTrial();
+  trials++;
   show(name, css);
   deadline = Date.now() + KEEP_SECONDS * 1000;
   userTheme.trial = { name, hosts: remoteHosts(css), secondsLeft: KEEP_SECONDS };
   ticker = setInterval(() => {
     const left = Math.ceil((deadline - Date.now()) / 1000);
-    if (left <= 0) void revertTheme();
-    else if (userTheme.trial) userTheme.trial.secondsLeft = left;
+    if (left > 0) {
+      if (userTheme.trial) userTheme.trial.secondsLeft = left;
+      return;
+    }
+    // Nobody is waiting for this one: say here if the choice could not be stored.
+    chooseNoTheme().catch((e) => {
+      userTheme.notice = `The theme was removed, but Hush could not store that: ${errorMessage(e)}. Choose None in Settings → General → Theme.`;
+    });
   }, 250);
 }
 
-/** The answer "keep": the theme on trial stays and is applied again after the next unlock. */
+/**
+ * The answer "keep": the theme on trial stays and is applied again after the next unlock.
+ * The countdown stops when the answer is given, not when it has been stored, so the two
+ * cannot cross. If it cannot be stored the theme is removed, and this rejects.
+ */
 export async function keepTheme(): Promise<void> {
   const name = userTheme.trial?.name;
   if (!name) return;
-  await api.keepTheme(name);
-  endTrial();
+  const trial = trials;
+  stopCountdown();
+  try {
+    await api.keepTheme(name);
+  } catch (e) {
+    // Applied but not stored would be a theme without a record: take it out again.
+    if (trial === trials) {
+      endTrial();
+      show(null, null);
+    }
+    throw e;
+  }
+  // Another theme may have gone on trial meanwhile: its question stays open.
+  if (trial === trials) endTrial();
 }
 
-/** The answer "no", or no answer in time: back to no theme. */
-export async function revertTheme(): Promise<void> {
-  await chooseNoTheme();
-}
-
-/** Removes the theme and stores that there is none. */
+/**
+ * Removes the theme and stores that there is none: the answer "no", no answer in time, and
+ * the choice None. The page comes first, so the theme is gone even if storing fails; this
+ * then rejects, and the choice stored before stays stored.
+ */
 export async function chooseNoTheme(): Promise<void> {
   endTrial();
+  trials++;
   show(null, null);
   await api.keepTheme(null);
 }
@@ -134,6 +176,7 @@ export async function chooseNoTheme(): Promise<void> {
 /** On leaving the workspace: the theme goes out of the page; the stored choice stays. */
 export function stopUserTheme() {
   endTrial();
+  trials++;
   userTheme.notice = "";
   show(null, null);
 }

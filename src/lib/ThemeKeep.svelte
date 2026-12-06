@@ -4,10 +4,11 @@
   // can hide this: the countdown in `userTheme.svelte.ts` then removes the theme anyway.
   import Icon from "$lib/Icon.svelte";
   import { errorMessage } from "$lib/api";
-  import { keepTheme, revertTheme, userTheme } from "$lib/userTheme.svelte";
+  import { chooseNoTheme, keepTheme, userTheme } from "$lib/userTheme.svelte";
 
   let error = $state("");
 
+  /** Gives the answer; one that could not be carried out is shown in place of the question's error line. */
   async function answer(act: () => Promise<void>) {
     error = "";
     try {
@@ -40,15 +41,15 @@
     </div>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" onclick={() => answer(revertTheme)}>Remove it</button>
+      <button type="button" onclick={() => answer(chooseNoTheme)}>Remove it</button>
       <button type="button" class="primary" onclick={() => answer(keepTheme)}>Keep theme</button>
     </div>
   </div>
-{:else if userTheme.notice}
+{:else if userTheme.notice || error}
   <div class="keep" data-hush="theme-notice" role="status">
-    <p>{userTheme.notice}</p>
+    <p>{userTheme.notice || error}</p>
     <div class="actions">
-      <button type="button" onclick={() => (userTheme.notice = "")}>OK</button>
+      <button type="button" onclick={() => ((userTheme.notice = ""), (error = ""))}>OK</button>
     </div>
   </div>
 {/if}

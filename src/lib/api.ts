@@ -326,6 +326,7 @@ export const api = {
    * edits before calling.
    */
   setSafeMode: (on: boolean) => invoke<boolean>("set_safe_mode", { on }),
+  /** Whether custom themes are available, the theme files and the stored choice (#256). */
   themeState: () => invoke<ThemeState>("theme_state"),
   /** The text of a theme file, by name. Refused (`safeModeOn`) while safe mode is on. */
   readTheme: (name: string) => invoke<string>("read_theme", { name }),
@@ -333,6 +334,7 @@ export const api = {
   keepTheme: (name: string | null) => invoke<void>("keep_theme", { name }),
   /** Writes a starter theme into the themes folder and resolves to its file name. */
   createStarterTheme: () => invoke<string>("create_starter_theme"),
+  /** Shows the themes folder in the system's file manager. */
   openThemesFolder: () => invoke<void>("open_themes_folder"),
   /** Whether SQLCipher wipes the memory it frees: saved for this computer, and in effect now. */
   memorySecurity: () => invoke<MemorySecurity>("memory_security"),
