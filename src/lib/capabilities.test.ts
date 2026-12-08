@@ -55,6 +55,10 @@ describe("default capability", () => {
     expect(allowed("ms-settings:")).toBe(false);
   });
 
+  it("lets the window go full screen (#266)", () => {
+    expect(ids).toContain("core:window:allow-set-fullscreen");
+  });
+
   it("lets the window follow the theme setting (#173)", () => {
     expect(ids).toContain("core:window:allow-set-theme");
   });

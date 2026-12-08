@@ -208,6 +208,7 @@ All in `:root` in `src/app.css`. A colour token may hold any CSS colour (`#rgb`,
 | `--editor-source-size`, `--editor-source-line` | Font size and line height in Source |
 | `--editor-live-size`, `--editor-live-line` | Font size and line height in Live |
 | `--editor-live-h1`, `--editor-live-h2`, `--editor-live-h3` | Heading sizes in Live (h4 to h6 are relative to the text) |
+| `--reading-width` (72ch) | Widest the text column gets in reading mode (Ctrl+Shift+F). `ch` follows the editor's font, so Live's column is a bit wider than Source's |
 
 Sizes written in `em` (inline code, sub and superscript) follow the text around them and
 have no token.
@@ -270,6 +271,10 @@ attributes stay:
 | `theme-keep` | The "Keep this theme?" question. It uses system colours, not the tokens, so that a theme cannot make it unreadable by accident |
 | `theme-notice` | The notice that the stored theme could not be loaded |
 | `context-menu` | A right-click menu |
+| `fullscreen-hint` | "Press F11 to exit full screen", shown for a moment on entering full screen |
+
+In reading mode (Ctrl+Shift+F) the `note` part also has `data-reading`, so
+`[data-hush="note"][data-reading]` styles the note only while it is on.
 
 Inside a part, select by element and ARIA state where you can
 (`[data-hush="note-row"][aria-selected="true"]`, `[data-hush="tabs"] button[aria-pressed="true"]`).

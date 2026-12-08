@@ -9,7 +9,11 @@ const read = (path: string): string => readFileSync(new URL(path, import.meta.ur
 const docs = read("../../docs/theming.md");
 const css = read("../app.css");
 const lib = new URL("./", import.meta.url);
-const components = (readdirSync(lib) as string[]).filter((f) => f.endsWith(".svelte")).map((f) => read(f));
+const components = [
+  ...(readdirSync(lib) as string[]).filter((f) => f.endsWith(".svelte")).map((f) => read(f)),
+  // The root layout holds the full screen hint (#266).
+  read("../routes/+layout.svelte"),
+];
 
 /** Every custom property declared on `:root` in app.css. */
 const tokens = [

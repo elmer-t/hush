@@ -130,6 +130,8 @@
   --editor-live-h1: 26px;
   --editor-live-h2: 21px;
   --editor-live-h3: 18px;
+  /* Reading mode's text column (#266). `ch` follows the editor's font. */
+  --reading-width: 72ch;
 }
 
 /* Scrollbars (#243). The editor draws its own (EditorScrollbar.svelte), so the native ones

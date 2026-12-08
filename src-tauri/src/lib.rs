@@ -19,14 +19,13 @@ pub mod session;
 use std::time::Duration;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
-use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::activity::ActivityPanel;
 use crate::commands::discover::DiscoverJob;
 use crate::commands::embeddings::Indexer;
 use crate::commands::import::ImportJob;
 use crate::commands::models::Downloads;
-use crate::commands::window::StartupWindow;
+use crate::commands::window::{StartupWindow, KEPT_STATE};
 use crate::commands::{CLOSE_EVENT, LOCKED_EVENT};
 use crate::config::Config;
 use crate::embed::models::ModelDirs;
@@ -45,7 +44,7 @@ pub fn run() {
         // unlock. The position is only restored when it is on a connected monitor.
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_state_flags(KEPT_STATE)
                 .build(),
         )
         .manage(Session::default())
@@ -101,6 +100,7 @@ pub fn run() {
         // keep the window open forever if the page reloaded (as it does on lock).
         .on_window_event(|window, event| {
             let WindowEvent::CloseRequested { api, .. } = event else { return };
+            commands::window::leave_full_screen(window);
             let app = window.app_handle();
             // `generation`, not `path`: it doesn't wait for the vault, which a compaction
             // can hold for minutes, and this runs on the main thread.

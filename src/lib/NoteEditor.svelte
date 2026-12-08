@@ -21,6 +21,9 @@
     ondeleted: (id: number) => void;
     /** A `[[wikilink]]` in the Live view was clicked. */
     onwikilink: (target: string, x: number, y: number) => void;
+    /** Reading mode (#266): only the title and the text, in a centred column. */
+    reading?: boolean;
+    ontogglereading?: () => void;
   };
   let {
     opened,
@@ -30,6 +33,8 @@
     onrenamed,
     ondeleted,
     onwikilink,
+    reading = false,
+    ontogglereading,
   }: Props = $props();
 
   const SAVE_DELAY_MS = 500;
@@ -85,7 +90,9 @@
   let committed = { title: initial.title, folder: initial.folder };
   // Live is editable, so a new note opens in the remembered mode too.
   const live = $derived(mode === "live");
-  const toggleKey = /Mac/.test(navigator.userAgent) ? "⌘E" : "Ctrl+E";
+  const mac = /Mac/.test(navigator.userAgent);
+  const toggleKey = mac ? "⌘E" : "Ctrl+E";
+  const readingKey = mac ? "⇧⌘F" : "Ctrl+Shift+F";
   let status = $state<"saved" | "pending" | "saving" | "failed">("saved");
   let error = $state("");
   let editor = $state<ReturnType<typeof MarkdownEditor>>();
@@ -305,9 +312,10 @@
   }
 </script>
 
-<section class="note" data-hush="note" onkeydowncapture={findKeys}>
+<section class="note" class:reading class:live data-reading={reading || undefined} data-hush="note" onkeydowncapture={findKeys}>
   <header data-hush="note-header">
-    <div class="toolbar">
+    <!-- In reading mode the toolbar is hidden, except a failed save, which must stay visible. -->
+    <div class="toolbar" class:failed={status === "failed"}>
       <label class="folder">
         <Icon name="folder" size={14} />
         <span class="visually-hidden">Folder</span>
@@ -334,6 +342,17 @@
           Live
         </button>
       </div>
+      {#if ontogglereading}
+        <button
+          class="ghost icon"
+          aria-label="Reading mode"
+          aria-pressed={reading}
+          title="Reading mode ({readingKey})"
+          onclick={ontogglereading}
+        >
+          <Icon name="book" />
+        </button>
+      {/if}
       <div class="menu" onfocusout={closeMenuOnLeave}>
         <button
           class="ghost icon"
@@ -504,6 +523,36 @@
 
   .error {
     padding: 8px 24px;
+  }
+
+  /* Reading mode (#266): the title above the text's column, which editorTheme.ts centres
+     and caps at --reading-width. */
+  .reading header {
+    width: 100%;
+    max-width: var(--reading-width);
+    margin: 0 auto;
+    border-bottom: none;
+    /* `ch` is measured in the editor's font, so the title lines up with the text. */
+    font-family: var(--mono);
+    font-size: var(--editor-source-size);
+  }
+
+  .reading.live header {
+    font-family: var(--serif);
+    font-size: var(--editor-live-size);
+  }
+
+  .reading header > * {
+    font-family: var(--sans);
+  }
+
+  .reading .error {
+    text-align: center;
+  }
+
+  .reading .toolbar:not(.failed),
+  .reading .toolbar > :not(.status) {
+    display: none;
   }
 
   /* One editor for both modes, reconfigured on a switch, so its undo history survives toggling. */

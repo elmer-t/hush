@@ -32,6 +32,9 @@ export const sourceTheme = EditorView.theme({
   ".cm-activeLine": { backgroundColor: "var(--hover)" },
 });
 
+/** The rule for the text column in reading mode: `data-reading` is on the note around the editor. */
+export const READING = "[data-reading] & .cm-content";
+
 /** Both modes. */
 export const editorTheme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
@@ -69,4 +72,8 @@ export const editorTheme = EditorView.theme({
     backgroundColor: "var(--mark-current)",
     color: "var(--mark-current-text)",
   },
+  // Reading mode (#266): the text in one centred column. On the content, not the scroller,
+  // so the scrollbar stays at the window's edge. One step stronger than the modes' own
+  // `.cm-content` rules (Live caps its column too), which it replaces.
+  [READING]: { width: "100%", maxWidth: "var(--reading-width)", marginLeft: "auto", marginRight: "auto" },
 });
