@@ -376,6 +376,9 @@
     } else if (key === "j") {
       e.preventDefault();
       e.stopPropagation();
+      // Reading mode hides the panel: showing it ends reading mode, so the stored flag never
+      // changes for a panel nobody can see.
+      reading.off();
       showActivity = !showActivity;
     }
   }

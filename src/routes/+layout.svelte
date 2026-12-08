@@ -3,7 +3,7 @@
   import { isTauri } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { api } from "$lib/api";
-  import { exitHint, isFullscreenKey } from "$lib/readingMode.svelte";
+  import { exitHint, HINT_MS, isFullscreenKey, isMac } from "$lib/fullscreen";
   import ThemeKeep from "$lib/ThemeKeep.svelte";
   import { startUserTheme } from "$lib/userTheme.svelte";
   import "../app.css";
@@ -22,8 +22,7 @@
   // Full screen (#266): F11, Ctrl+Cmd+F on a Mac, on every screen, the Unlock screen
   // included. Esc does not leave it, as in a browser, so Esc stays free for menus and
   // reading mode. The window state plugin doesn't keep it: the next start is a normal window.
-  const mac = /Mac/.test(navigator.userAgent);
-  const HINT_MS = 2000;
+  const mac = isMac();
   let hint = $state(false);
   let hintTimer: ReturnType<typeof setTimeout> | undefined;
   let switching = false;
@@ -59,7 +58,7 @@
 {@render children()}
 <ThemeKeep />
 {#if hint}
-  <p class="fullscreen-hint" role="status">{exitHint(mac)}</p>
+  <p class="fullscreen-hint" data-hush="fullscreen-hint" role="status">{exitHint(mac)}</p>
 {/if}
 
 <style>
@@ -77,6 +76,7 @@
     color: var(--text);
     font-size: var(--fs-md);
     pointer-events: none;
+    /* HINT_MS in fullscreen.ts. */
     animation: hint 2s ease forwards;
   }
 

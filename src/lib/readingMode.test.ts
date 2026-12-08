@@ -1,25 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { exitHint, isFullscreenKey, isReadingKey, leavesReadingOnEscape, ReadingMode, readingAvailable } from "$lib/readingMode.svelte";
-
-/** A keydown as the handlers see it; `target` is what `closest` is asked on. */
-function key(
-  init: Partial<Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey" | "isComposing" | "defaultPrevented">>,
-  closest: (selector: string) => boolean = () => false,
-): KeyboardEvent {
-  const target = { closest: (s: string) => (closest(s) ? {} : null) };
-  return {
-    key: "",
-    code: "",
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    altKey: false,
-    isComposing: false,
-    defaultPrevented: false,
-    target,
-    ...init,
-  } as unknown as KeyboardEvent;
-}
+import { isReadingKey, leavesReadingOnEscape, ReadingMode, readingAvailable } from "$lib/readingMode.svelte";
+import { key } from "$lib/testing/keys";
 
 const F = { key: "F", code: "KeyF" };
 
@@ -41,31 +22,6 @@ describe("the reading mode shortcut", () => {
     expect(isReadingKey(key({ ...F, ctrlKey: true, metaKey: true, shiftKey: true }), false)).toBe(false);
     expect(isReadingKey(key({ ...F, metaKey: true, shiftKey: true }), false)).toBe(false);
     expect(isReadingKey(key({ key: "R", code: "KeyR", ctrlKey: true, shiftKey: true }), false)).toBe(false);
-  });
-});
-
-describe("the full screen shortcut", () => {
-  it("is F11 on Windows and Linux", () => {
-    expect(isFullscreenKey(key({ key: "F11", code: "F11" }), false)).toBe(true);
-    expect(isFullscreenKey(key({ key: "F11", code: "F11", shiftKey: true }), false)).toBe(false);
-    expect(isFullscreenKey(key({ key: "F11", code: "F11", ctrlKey: true }), false)).toBe(false);
-  });
-
-  it("is Ctrl+Cmd+F on a Mac, where F11 shows the desktop", () => {
-    expect(isFullscreenKey(key({ ...F, ctrlKey: true, metaKey: true }), true)).toBe(true);
-    expect(isFullscreenKey(key({ key: "F11", code: "F11" }), true)).toBe(false);
-    expect(isFullscreenKey(key({ ...F, ctrlKey: true, metaKey: true, shiftKey: true }), true)).toBe(false);
-    expect(isFullscreenKey(key({ ...F, ctrlKey: true, metaKey: true }), false)).toBe(false);
-  });
-
-  it("is not Esc", () => {
-    expect(isFullscreenKey(key({ key: "Escape", code: "Escape" }), false)).toBe(false);
-    expect(isFullscreenKey(key({ key: "Escape", code: "Escape" }), true)).toBe(false);
-  });
-
-  it("names itself in the hint", () => {
-    expect(exitHint(false)).toBe("Press F11 to exit full screen");
-    expect(exitHint(true)).toBe("Press Ctrl ⌘ F to exit full screen");
   });
 });
 
@@ -115,16 +71,16 @@ describe("ReadingMode", () => {
 
   it("turns on and off with the shortcut where it works", () => {
     const reading = new ReadingMode();
-    expect(reading.toggle("note", true)).toBe(true);
+    reading.toggle("note", true);
     expect(reading.on).toBe(true);
-    expect(reading.toggle("note", true)).toBe(false);
+    reading.toggle("note", true);
     expect(reading.on).toBe(false);
   });
 
   it("does nothing where it doesn't work", () => {
     const reading = new ReadingMode();
-    expect(reading.toggle("graph", true)).toBe(false);
-    expect(reading.toggle("note", false)).toBe(false);
+    reading.toggle("graph", true);
+    reading.toggle("note", false);
     expect(reading.on).toBe(false);
   });
 

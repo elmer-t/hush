@@ -271,6 +271,10 @@ attributes stay:
 | `theme-keep` | The "Keep this theme?" question. It uses system colours, not the tokens, so that a theme cannot make it unreadable by accident |
 | `theme-notice` | The notice that the stored theme could not be loaded |
 | `context-menu` | A right-click menu |
+| `fullscreen-hint` | "Press F11 to exit full screen", shown for a moment on entering full screen |
+
+In reading mode (Ctrl+Shift+F) the `note` part also has `data-reading`, so
+`[data-hush="note"][data-reading]` styles the note only while it is on.
 
 Inside a part, select by element and ARIA state where you can
 (`[data-hush="note-row"][aria-selected="true"]`, `[data-hush="tabs"] button[aria-pressed="true"]`).

@@ -1,25 +1,13 @@
-// Reading mode and full screen (#266): two ways to get the app out of the way of the text.
-// Reading mode hides the workspace's panels around the open note; full screen is the
-// window's own state. They are independent and combine.
+// Reading mode (#266): the workspace's panels hidden around the open note. Full screen,
+// the window's own state, is in fullscreen.ts; the two are independent and combine.
 
-type Keys = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">;
-
-const fKey = (e: Keys) => e.code === "KeyF" || e.key.toLowerCase() === "f";
+import { fKey, type Keys } from "$lib/fullscreen";
 
 /** Ctrl+Shift+F, Cmd+Shift+F on a Mac. Find (Ctrl+F) has no Shift, so the two never meet. */
 export function isReadingKey(e: Keys, mac: boolean): boolean {
   const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   return mod && e.shiftKey && !e.altKey && fKey(e);
 }
-
-/** F11, as in a browser; Ctrl+Cmd+F on a Mac, where F11 shows the desktop. */
-export function isFullscreenKey(e: Keys, mac: boolean): boolean {
-  if (mac) return e.ctrlKey && e.metaKey && !e.shiftKey && !e.altKey && fKey(e);
-  return e.key === "F11" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
-}
-
-/** The line shown for a moment on entering full screen. */
-export const exitHint = (mac: boolean) => `Press ${mac ? "Ctrl ⌘ F" : "F11"} to exit full screen`;
 
 export type View = "note" | "graph" | "settings" | "import" | "trash";
 
@@ -48,9 +36,8 @@ export class ReadingMode {
   on = $state(false);
 
   /** The shortcut or the toolbar button; does nothing where reading mode doesn't work. */
-  toggle(view: View, hasNote: boolean): boolean {
+  toggle(view: View, hasNote: boolean) {
     this.on = !this.on && readingAvailable(view, hasNote);
-    return this.on;
   }
 
   /** Leaving the note view, or the note closing, ends reading mode. */
