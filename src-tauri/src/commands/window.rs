@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::window::Color;
-use tauri::{App, AppHandle, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{App, AppHandle, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 use super::Result;
 use crate::config::Config;
@@ -33,6 +34,22 @@ const BG_LIGHT: (u8, u8, u8) = (0xf6, 0xf6, 0xf3);
 const BG_DARK: (u8, u8, u8) = (0x11, 0x13, 0x12);
 
 pub const MAIN_WINDOW: &str = "main";
+
+/// What the window-state plugin keeps between runs. Not `FULLSCREEN`: full screen (#266)
+/// is never restored, so a start always shows a normal window.
+pub const KEPT_STATE: StateFlags = StateFlags::SIZE.union(StateFlags::POSITION).union(StateFlags::MAXIMIZED);
+
+/// Called when the window is asked to close. The window-state plugin stores the size the
+/// window has then, which in full screen is the monitor's: the next start would open at
+/// it (#266). So full screen is left first, which puts back the size, position and
+/// maximised state from before, and that is stored.
+pub fn leave_full_screen(window: &Window) {
+    if !window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let _ = window.set_fullscreen(false);
+    let _ = window.app_handle().save_window_state(KEPT_STATE);
+}
 
 /// Builds the main window: hidden until the page has rendered (#239) and no native file
 /// drop (the page handles drags itself). Its pages get the policy of `tauri.conf.json`

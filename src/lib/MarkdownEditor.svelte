@@ -297,4 +297,9 @@
   .editor.with-scrollbar :global(.cm-scroller) {
     padding-right: var(--scrollbar-size);
   }
+
+  /* Reading mode (#266) centres the text: the same room on the left keeps it in the middle. */
+  :global([data-reading]) .editor.with-scrollbar :global(.cm-scroller) {
+    padding-left: var(--scrollbar-size);
+  }
 </style>

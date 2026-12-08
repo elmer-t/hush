@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editorTheme } from "$lib/editorTheme";
+import { editorTheme, READING } from "$lib/editorTheme";
 import { baseRules, hasLiteral, literalColors, rulesOf } from "$lib/testing/cmBase";
 
 // The editor audit (#254): CodeMirror ships default colours for a light and a dark editor.
@@ -41,5 +41,20 @@ describe("CodeMirror's default colours", () => {
 describe("the editor's own themes", () => {
   it("hold no colour of their own", () => {
     for (const rule of ours) for (const [property, value] of rule.declarations) expect(hasLiteral(value), `${rule.selector} { ${property}: ${value} }`).toBe(false);
+  });
+});
+
+describe("reading mode's column (#266)", () => {
+  const rule = ours.find((r) => r.selector === READING);
+
+  it("is capped at --reading-width and centred", () => {
+    expect(rule?.declarations.get("max-width")).toBe("var(--reading-width)");
+    expect(rule?.declarations.get("margin-left")).toBe("auto");
+    expect(rule?.declarations.get("margin-right")).toBe("auto");
+  });
+
+  it("is stronger than the modes' own .cm-content rules, which are two classes", () => {
+    // `[data-reading] .ͼx .cm-content`: an attribute and two classes.
+    expect(READING.startsWith("[data-reading] & ")).toBe(true);
   });
 });

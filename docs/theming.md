@@ -208,6 +208,7 @@ All in `:root` in `src/app.css`. A colour token may hold any CSS colour (`#rgb`,
 | `--editor-source-size`, `--editor-source-line` | Font size and line height in Source |
 | `--editor-live-size`, `--editor-live-line` | Font size and line height in Live |
 | `--editor-live-h1`, `--editor-live-h2`, `--editor-live-h3` | Heading sizes in Live (h4 to h6 are relative to the text) |
+| `--reading-width` (72ch) | Widest the text column gets in reading mode (Ctrl+Shift+F). `ch` follows the editor's font, so Live's column is a bit wider than Source's |
 
 Sizes written in `em` (inline code, sub and superscript) follow the text around them and
 have no token.

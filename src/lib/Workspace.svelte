@@ -56,6 +56,7 @@
   import RelatedNotes from "$lib/RelatedNotes.svelte";
   import ContextMenu, { type MenuItem } from "$lib/ContextMenu.svelte";
   import ResizeHandle from "$lib/ResizeHandle.svelte";
+  import { isReadingKey, leavesReadingOnEscape, ReadingMode } from "$lib/readingMode.svelte";
   import Settings from "$lib/Settings.svelte";
   import { notePositions } from "$lib/notePositions";
   import Sidebar from "$lib/Sidebar.svelte";
@@ -94,6 +95,9 @@
   let showInternals = $state(loadStored(KEYS.showInternals, false, isBoolean));
   // The Activity panel, toggled from the sidebar footer and with Ctrl+J.
   let showActivity = $state(loadStored(KEYS.showActivity, false, isBoolean));
+  // Reading mode (#266) hides the panels on top of the flags above, which it never
+  // changes, so turning it off shows exactly what was there and nothing stored moves.
+  const reading = new ReadingMode();
   let opened = $state<OpenedNote | null>(null);
   // Set while the open note is read again on the way back to it (#251): the view has
   // changed already, and the editor waits for the note. `noteLoad` numbers the reads, so
@@ -159,6 +163,8 @@
   $effect(() => {
     if (view === "note" || view === "graph") saveStored(KEYS.view, view);
   });
+  // A note opened by link or back/forward keeps reading mode; another view or no note ends it.
+  $effect(() => reading.follow(view, opened !== null || reloading));
   persistGraphSettings();
 
   // Back/forward history, browser-style. In memory only, and cleared on lock.
@@ -339,6 +345,13 @@
       void editor.openFind(replaceKey);
       return;
     }
+    // Reading mode: Ctrl+Shift+F (Cmd+Shift+F on a Mac). Before the Shift check below.
+    if (isReadingKey(e, isMac)) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleReading();
+      return;
+    }
     // Source / Live: Ctrl+E (Cmd+E on a Mac, where Ctrl+E is the end of the line).
     if (mod && !e.altKey && (e.code === "KeyE" || e.key.toLowerCase() === "e") && view === "note" && editor) {
       e.preventDefault();
@@ -367,7 +380,14 @@
     }
   }
 
+  /** Does nothing outside the note view or without a note. */
+  function toggleReading() {
+    reading.toggle(view, opened !== null && !reloading);
+  }
+
   async function focusSearch() {
+    // The search field is in the sidebar, which reading mode hides.
+    reading.off();
     showLeft = true;
     await tick();
     sidebar?.focusSearch();
@@ -443,6 +463,11 @@
   // Bubble phase and last: whatever else uses Esc gets it first. A menu stops the event;
   // a field being edited and a dialog keep it.
   function onescape(e: KeyboardEvent) {
+    if (reading.on && leavesReadingOnEscape(e)) {
+      e.preventDefault();
+      reading.off();
+      return;
+    }
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     // Settings is modal while it compacts.
@@ -833,6 +858,7 @@
   class:no-right={!showRight}
   class:no-details={!details}
   class:with-activity={showActivity}
+  class:reading={reading.on}
   style:--left="{leftColumn}px"
   style:--right="{rightColumn}px"
   style:--activity="{activityRow}px"
@@ -991,6 +1017,8 @@
             onrenamed={renamed}
             ondeleted={deleted}
             onwikilink={followLink}
+            reading={reading.on}
+            ontogglereading={toggleReading}
           />
         {/key}
       {:else}
@@ -1095,6 +1123,21 @@
   .activity-panel {
     grid-area: activity;
     min-height: 0;
+  }
+
+  /* Reading mode (#266): only the note. The panels are hidden, not unmounted, so the
+     sidebar keeps its scroll, open folders and search. */
+  .workspace.reading {
+    grid-template-columns: 0 minmax(0, 1fr) 0;
+    grid-template-rows: 0 minmax(0, 1fr) 0;
+    grid-template-areas:
+      "header header header"
+      "left main right"
+      "activity activity activity";
+  }
+
+  .workspace.reading > :global(:not(main)) {
+    display: none;
   }
 
   header {
