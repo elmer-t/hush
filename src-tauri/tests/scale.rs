@@ -170,7 +170,7 @@ impl Generator {
     fn note(&mut self, i: usize) -> Generated {
         let rng = &mut self.rng;
         let topic = rng.below(TOPICS);
-        let count = 100 + (1_400.0 * rng.unit().powi(6)) as usize;
+        let count = (100 + (1_400.0 * rng.unit().powi(6)) as usize) * words_factor();
         let mut body = String::with_capacity(count * 7 + 64);
         let tags = rng.below(4);
         if tags > 0 {
@@ -197,6 +197,13 @@ impl Generator {
         let folder = rng.below(self.folders.len());
         Generated { folder, title, body, created, updated }
     }
+}
+
+/// `HUSH_SCALE_WORDS_X`: every note this many times longer (default 1, about 2 kB a note).
+/// 12 gives notes of about 24 kB, as in a vault of long documents, whose bodies no longer
+/// fit in their row's page.
+fn words_factor() -> usize {
+    std::env::var("HUSH_SCALE_WORDS_X").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(1)
 }
 
 /// Fast, deterministic: words hashed into `DIMS` buckets.
@@ -332,7 +339,10 @@ fn wait_idle(source: &Counting, quiet: Duration) {
 
 /// Creates (or reuses) the vault and fills it with `notes` synthetic notes.
 fn prepare(path: &Path, notes: usize) -> Vault {
-    let marker = format!("{GENERATOR}:{notes}");
+    let marker = match words_factor() {
+        1 => format!("{GENERATOR}:{notes}"),
+        x => format!("{GENERATOR}:{notes}:x{x}"),
+    };
     if path.exists() {
         let vault = Vault::open(path, common::PASS).unwrap();
         assert_eq!(
@@ -1066,4 +1076,118 @@ fn compact_benchmark() {
     let vault = Vault::open(&path, common::PASS).unwrap();
     println!("reopen: {}", ms(start.elapsed()));
     assert_eq!(vault.live_note_count().unwrap(), notes - gone.len() - more.len());
+}
+
+/// What the UI asks of the vault for its everyday actions, by call: unlocking, listing,
+/// opening a note, saving and searching as the user types. Each is timed on a vault just
+/// opened (nothing in SQLite's cache: the first click after unlock) and again (warm).
+/// Same environment variables as [`scale_benchmark`]; the vault must hold vectors (run
+/// any of the other benchmarks first, or this one indexes with the fake embedder).
+#[test]
+#[ignore = "scale benchmark: minutes; run with --ignored --nocapture"]
+fn ui_latency_benchmark() {
+    let notes: usize = std::env::var("HUSH_SCALE_NOTES").ok().and_then(|n| n.replace('_', "").parse().ok()).unwrap_or(1_000_000);
+    let temp = tempfile::tempdir().unwrap();
+    let path: PathBuf = std::env::var_os("HUSH_SCALE_VAULT").map_or_else(|| temp.path().join("scale.hush"), PathBuf::from);
+    println!("machine: {}", machine());
+    let vault = prepare(&path, notes);
+    let session = Session::default();
+    let g = session.unlock(vault, path.clone()).unwrap();
+    let source = Counting::default();
+    let start = Instant::now();
+    while job::pass(&session, g, &source, &mut |_| {}).unwrap().stale > 0 {}
+    println!("indexed (or checked) with the fake embedder: {}", secs(start.elapsed()));
+    let folders = session.with_vault(|v| v.folders()).unwrap();
+    let mut tops: Vec<&str> = folders.iter().map(|f| f.split('/').next().unwrap()).filter(|f| !f.is_empty()).collect();
+    tops.sort_unstable();
+    tops.dedup();
+    let big = tops
+        .iter()
+        .map(|f| (session.with_vault(|v| v.count_in_folder(f)).unwrap(), f.to_string()))
+        .max()
+        .unwrap();
+    let leaf = folders.iter().rev().find(|f| !f.is_empty()).unwrap().clone();
+    session.lock();
+    let file = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    println!("{notes} notes, {} folders, vault file {:.2} GB; big folder {:?} ({} notes), leaf {:?}", folders.len(), file as f64 / 1e9, big.1, big.0, leaf);
+
+    let start = Instant::now();
+    let vault = Vault::open(&path, common::PASS).unwrap();
+    println!("{:<44} {:>10}", "Vault::open (key derivation + checks)", ms(start.elapsed()));
+    drop(vault);
+
+    let words = vocabulary();
+    let rare = words[20_000].clone();
+    let two = format!("{} {}", words[30], words[1_200]);
+    let mid = words[1_200].clone();
+    let q = |text: &str, folder: Option<&str>, limit: u32| SearchQuery {
+        text: text.into(),
+        folder: folder.map(Into::into),
+        limit: Some(limit),
+        ..Default::default()
+    };
+    type Call = Box<dyn Fn(&mut Vault) -> usize>;
+    let note_id = (notes / 2) as i64;
+    let mut calls: Vec<(String, Call)> = vec![
+        ("purge_trash (every unlock)".into(), Box::new(|v| v.purge_trash().unwrap())),
+        ("folders".into(), Box::new(|v| v.folders().unwrap().len())),
+        ("folder_sizes".into(), Box::new(|v| v.folder_sizes().unwrap().len())),
+        ("recent_opened_notes".into(), Box::new(|v| v.recent_opened_notes().unwrap().len())),
+        ("trash_count".into(), Box::new(|v| v.trash_count().unwrap())),
+        ("live_note_count".into(), Box::new(|v| v.live_note_count().unwrap())),
+        ("facets".into(), Box::new(|v| v.facets().unwrap().tags.len())),
+        ("tag_list".into(), Box::new(|v| v.tag_list().unwrap().len())),
+        ("note (open)".into(), Box::new(move |v| v.note(note_id).unwrap().body.len())),
+        ("backlinks".into(), Box::new(move |v| v.backlinks(note_id).unwrap().len())),
+        ("outgoing_links".into(), Box::new(move |v| v.outgoing_links(note_id).unwrap().len())),
+        ("tag_suggestions".into(), Box::new(move |v| v.tag_suggestions(note_id).unwrap().len())),
+        ("note_internals".into(), Box::new(move |v| {
+            v.note_internals(note_id).unwrap();
+            1
+        })),
+        ("update_body (save)".into(), Box::new(move |v| {
+            let body = format!("{} edited {:?}", v.note(note_id + 1).unwrap().body, Instant::now());
+            let t = Instant::now();
+            v.update_body(note_id + 1, &body).unwrap();
+            t.elapsed().as_micros() as usize
+        })),
+    ];
+    let leaf2 = leaf.clone();
+    calls.push(("folder_notes(leaf, 500)".into(), Box::new(move |v| v.folder_notes(&leaf2, 0, 500).unwrap().len())));
+    let searches: Vec<(String, SearchQuery)> = vec![
+        ("list newest, vault, 500".into(), q("", None, 500)),
+        ("list newest, vault, 100".into(), q("", None, 100)),
+        ("list newest, big folder, 500".into(), q("", Some(&big.1), 500)),
+        ("list newest, leaf folder, 500".into(), q("", Some(&leaf), 500)),
+        ("search 't', 500".into(), q("t", None, 500)),
+        ("search 'th', 500".into(), q("th", None, 500)),
+        ("search 'the', 500".into(), q("the", None, 500)),
+        ("search 'the', 100".into(), q("the", None, 100)),
+        (format!("search '{mid}' (mid word), 500"), q(&mid, None, 500)),
+        (format!("search '{mid}' (mid word), 100"), q(&mid, None, 100)),
+        (format!("search '{rare}' (rare word), 500"), q(&rare, None, 500)),
+        (format!("search '{two}', 500"), q(&two, None, 500)),
+        (format!("search '{two}', 100"), q(&two, None, 100)),
+        ("search 'the' in big folder, 500".into(), q("the", Some(&big.1), 500)),
+        (format!("search '{mid}' in big folder, 500"), q(&mid, Some(&big.1), 500)),
+        (format!("search '{mid}' in leaf folder, 500"), q(&mid, Some(&leaf), 500)),
+    ];
+    for (name, query) in searches {
+        calls.push((name, Box::new(move |v| v.search_page(&query).unwrap().hits.len())));
+    }
+
+    println!("{:<44} {:>10} {:>10} {:>8}", "call", "cold", "warm", "rows");
+    for (name, call) in &calls {
+        let mut vault = Vault::open(&path, common::PASS).unwrap();
+        let t = Instant::now();
+        let rows = call(&mut vault);
+        let cold = t.elapsed();
+        let mut warm = Vec::new();
+        for _ in 0..3 {
+            let t = Instant::now();
+            call(&mut vault);
+            warm.push(t.elapsed());
+        }
+        println!("{name:<44} {:>10} {:>10} {rows:>8}", ms(cold), ms(median(warm)));
+    }
 }

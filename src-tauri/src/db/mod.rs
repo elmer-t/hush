@@ -243,6 +243,12 @@ pub fn memory_security() -> bool {
     MEMORY_SECURITY.load(Ordering::SeqCst)
 }
 
+/// How much of the vault SQLite keeps decrypted in memory, in KiB. SQLite's default is
+/// 2 MB: on a vault of gigabytes nearly every page a query touches is then read and
+/// decrypted again, also for the same search typed one letter further. The memory is
+/// only taken as pages are read, and freed when the vault locks.
+const PAGE_CACHE_KIB: i64 = 256 * 1024;
+
 fn connect(path: &Path, passphrase: &str, extra: OpenFlags) -> Result<Connection> {
     if passphrase.is_empty() {
         return Err(Error::EmptyPassphrase);
@@ -262,6 +268,11 @@ fn connect(path: &Path, passphrase: &str, extra: OpenFlags) -> Result<Connection
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    // With memory wiping on, every cached page is locked in RAM and wiped when freed,
+    // which is what makes it slow: the cache stays at SQLite's default there.
+    if !memory_security() {
+        conn.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
+    }
     Ok(conn)
 }
 
@@ -316,5 +327,18 @@ mod tests {
         let vault = Vault::open(&path, "test passphrase").unwrap();
         let on: String = vault.conn.query_row("PRAGMA cipher_memory_security", [], |r| r.get(0)).unwrap();
         assert_eq!(on, "0");
+    }
+
+    /// The page cache is raised from SQLite's 2 MB (#268), for a new vault and a
+    /// reopened one.
+    #[test]
+    fn an_open_vault_has_the_large_page_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.hush");
+        let cache = |v: &Vault| v.conn.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0)).unwrap();
+        let vault = Vault::create(&path, "test passphrase").unwrap();
+        assert_eq!(cache(&vault), -PAGE_CACHE_KIB);
+        vault.close().unwrap();
+        assert_eq!(cache(&Vault::open(&path, "test passphrase").unwrap()), -PAGE_CACHE_KIB);
     }
 }
