@@ -21,6 +21,7 @@ mod review;
 mod rules;
 mod schema;
 mod search;
+mod snippet;
 mod tags;
 mod trash;
 

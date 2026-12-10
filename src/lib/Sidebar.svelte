@@ -90,7 +90,7 @@
   }: Props = $props();
   const selectedId = $derived(selected?.id ?? null);
 
-  const PAGE_SIZE = 500;
+  const PAGE_SIZE = 100;
   // From this many notes left, the footer says indexing stops while locked.
   const PAUSE_NOTICE_MIN = 10_000;
 

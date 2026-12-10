@@ -5,6 +5,7 @@ use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
 
 use super::notes::{NoteSummary, ReadStatus, SUMMARY_COLUMNS, subtree_params};
+use super::snippet::{self, Needles, Snippet};
 use super::{Result, Vault};
 use crate::markdown;
 
@@ -295,17 +296,26 @@ impl Vault {
 
         // Ranking reads every match (and bm25 every list of the query's words), so a
         // query matching more than `RANK_LIMIT` notes lists the newest matches instead.
-        let mut probe_args = args_with_text.clone();
-        probe_args.push((RANK_LIMIT as i64 + 1).into());
-        let matches: i64 = self.conn.query_row(
-            &format!("SELECT count(*) FROM (SELECT notes_fts.rowid {from} LIMIT ?)"),
-            params_from_iter(probe_args),
-            |r| r.get(0),
-        )?;
+        // Whether it does is found by reading the newest matches themselves, one more
+        // than the limit: when there are that many, the page is cut from them. Counting
+        // first and then reading the page ran the query twice, and a query ending in a
+        // word start merges the lists of all its words each time it runs, which for a
+        // common start is most of what the search costs.
+        let mut newest_args = args_with_text.clone();
+        newest_args.push((RANK_LIMIT as i64 + 1).into());
+        let newest: Vec<i64> = self
+            .conn
+            .prepare(&format!("SELECT notes_fts.rowid {from} ORDER BY notes_fts.rowid DESC LIMIT ?"))?
+            .query_map(params_from_iter(newest_args), |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         if stop() {
             return Ok(None);
         }
-        let newest_first = matches as usize > RANK_LIMIT;
+        let newest_first = newest.len() > RANK_LIMIT;
+        if newest_first && (offset + limit) as usize <= newest.len() {
+            let rows = newest.into_iter().skip(offset as usize).take(limit as usize).map(|id| (id, false)).collect();
+            return Ok(Some(WordRanking { rows, newest_first, phrase: None }));
+        }
         let order = if newest_first { "notes_fts.rowid DESC" } else { "bm25(notes_fts, 10.0, 1.0)" };
         // Several unquoted words: when ranking, notes with the words as a phrase come
         // first. The phrase's matches are read once, into a set; above `RANK_LIMIT` the
@@ -362,14 +372,42 @@ impl Vault {
     }
 
     /// The cleaned body snippet (see [`clean_snippet`]) of each of `ids` that matches
-    /// `matching` and has one.
+    /// `matching` and has one. Cut from the body here (see [`super::snippet`]); FTS5 is
+    /// only asked for the notes where that can't tell whether the body has a match.
+    fn snippets(&self, matching: &str, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
+        let needles = Needles::of_fts_query(matching);
+        let mut found = std::collections::HashMap::new();
+        let mut unsure = Vec::new();
+        let mut body = self.conn.prepare_cached("SELECT body FROM notes WHERE id = ?1")?;
+        for &id in ids {
+            let mut rows = body.query([id])?;
+            let Some(row) = rows.next()? else { continue };
+            // Borrowed from the row: a page of long notes is megabytes of text.
+            match snippet::snippet(row.get_ref(0)?.as_str().unwrap_or_default(), &needles) {
+                Snippet::Found(text) => {
+                    if let Some(text) = clean_snippet(&text) {
+                        found.insert(id, text);
+                    }
+                }
+                Snippet::None => {}
+                Snippet::Unsure => unsure.push(id),
+            }
+        }
+        if !unsure.is_empty() {
+            found.extend(self.fts_snippets(matching, &unsure)?);
+        }
+        Ok(found)
+    }
+
+    /// [`Vault::snippets`] by FTS5's `snippet()`, which folds every script as the index
+    /// does.
     ///
     /// A query that ends in a word start is read in one pass over its matches, not a
     /// statement per note: there is no prefix index, so each statement merges the lists
     /// of every word that starts with it again, which for a page of 200 notes took
     /// seconds at 50,000 notes. Whole words keep a lookup per note, which reads one
     /// list and seeks in it.
-    fn snippets(&self, matching: &str, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
+    fn fts_snippets(&self, matching: &str, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
         const SNIPPET: &str = "snippet(notes_fts, 1, char(2), char(3), '…', 16)";
         let mut found = std::collections::HashMap::new();
         let (Some(first), Some(last)) = (ids.iter().min(), ids.iter().max()) else { return Ok(found) };
