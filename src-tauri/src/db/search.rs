@@ -275,21 +275,7 @@ impl Vault {
         stop: &dyn Fn() -> bool,
     ) -> Result<Option<WordRanking>> {
 
-        // Matching ids first, from the full-text index alone where possible: joining
-        // every match to `notes` costs more than finding it. Only the trash filter
-        // (always there) is answered without the join, from the trashed ids.
-        let from = if filters.len() == 1 {
-            "FROM notes_fts WHERE notes_fts MATCH ?
-             AND notes_fts.rowid NOT IN (SELECT id FROM notes WHERE deleted_at IS NOT NULL)"
-                .to_string()
-        } else {
-            let mut from = "FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid WHERE notes_fts MATCH ?".to_string();
-            for f in filters {
-                from.push_str(" AND ");
-                from.push_str(f);
-            }
-            from
-        };
+        let from = self.word_from(q, filters)?;
         let mut args_with_text = vec![Value::from(fts.to_string())];
         args_with_text.extend(args.iter().cloned());
 
@@ -328,6 +314,43 @@ impl Vault {
             .query_map(params_from_iter(page_args), |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Some(WordRanking { rows, newest_first, phrase }))
+    }
+
+    /// The `FROM ... WHERE` of a words search with `filters` (from [`filters`]); the
+    /// query's text is its first parameter, then the filters' arguments.
+    fn word_from(&self, q: &SearchQuery, filters: &[String]) -> Result<String> {
+        // Matching ids first, from the full-text index alone where possible: joining
+        // every match to `notes` costs more than finding it. Only the trash filter
+        // (always there) is answered without the join, from the trashed ids.
+        Ok(if filters.len() == 1 {
+            "FROM notes_fts WHERE notes_fts MATCH ?
+             AND notes_fts.rowid NOT IN (SELECT id FROM notes WHERE deleted_at IS NOT NULL)"
+                .to_string()
+        } else if self.folder_is_small(q)? {
+            // A search in a folder: the folder's notes first, from the folder index
+            // alone (it holds every column the filters read), then each match is looked
+            // up in that set. Joining each match to `notes` instead reads the row of
+            // every match in the vault to find the few in the folder, and with it the
+            // whole body of a note that is longer than a page: `deleted_at` and most
+            // filter columns come after the body. The `+` keeps SQLite from asking the
+            // full-text index for each note of the folder in turn.
+            let mut from = "FROM notes_fts WHERE notes_fts MATCH ?
+             AND +notes_fts.rowid IN (SELECT n.id FROM notes n INDEXED BY notes_list_folder WHERE 1"
+                .to_string();
+            for f in filters {
+                from.push_str(" AND ");
+                from.push_str(f);
+            }
+            from.push(')');
+            from
+        } else {
+            let mut from = "FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid WHERE notes_fts MATCH ?".to_string();
+            for f in filters {
+                from.push_str(" AND ");
+                from.push_str(f);
+            }
+            from
+        })
     }
 
     /// The hits of a words search's page (see [`Vault::word_ranking`]), with snippets.
@@ -433,19 +456,34 @@ impl Vault {
     /// Whether a list of `q`'s folder without search text, `wanted` notes long, is
     /// cheaper read from the folder's part of the index and sorted than found by walking
     /// the vault newest first. The walk passes about `wanted × vault / folder` notes
-    /// before it has `wanted` of the folder; the other way reads the folder's notes. The
-    /// counts come from the `folders` table.
+    /// before it has `wanted` of the folder; the other way reads the folder's notes.
     fn browse_by_folder(&self, q: &SearchQuery, wanted: i64) -> Result<bool> {
+        let Some((inside, vault)) = self.folder_share(q)? else { return Ok(false) };
+        Ok(inside.saturating_mul(inside) < wanted.max(1).saturating_mul(vault))
+    }
+
+    /// Whether `q` searches a folder holding at most a quarter of the vault's notes, so
+    /// its notes are listed first and the matches checked against them (see
+    /// [`Vault::word_ranking`]). Listing costs about a microsecond a note of the folder
+    /// whatever the words are; a larger folder holds enough of the matches that reading
+    /// each match's row until the page is full is the cheaper bet.
+    fn folder_is_small(&self, q: &SearchQuery) -> Result<bool> {
+        Ok(self.folder_share(q)?.is_some_and(|(inside, vault)| inside.saturating_mul(4) <= vault))
+    }
+
+    /// The live notes in `q`'s folder and its subfolders, and in the vault, from the
+    /// `folders` table; `None` when `q` has no folder.
+    fn folder_share(&self, q: &SearchQuery) -> Result<Option<(i64, i64)>> {
         let Some(folder) = q.folder.as_deref().map(markdown::normalize_folder).filter(|f| !f.is_empty()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (exact, below, end) = subtree_params(&folder);
-        let (inside, vault): (i64, i64) = self.conn.prepare_cached(
+        let share = self.conn.prepare_cached(
             "SELECT coalesce(sum(notes) FILTER (WHERE path >= ?1 AND path < ?3 AND (path = ?1 OR path > ?2)), 0), coalesce(sum(notes), 0)
              FROM folders",
         )?
         .query_row(rusqlite::params![exact, below, end], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(inside.saturating_mul(inside) < wanted.max(1).saturating_mul(vault))
+        Ok(Some(share))
     }
 
     /// The number of notes in `folder` and its subfolders; every note for the root.
@@ -693,6 +731,36 @@ mod tests {
             out.push(r.get::<_, String>(3).unwrap());
         }
         out.join("\n")
+    }
+
+    /// A text search in a folder holding a small part of the vault finds the folder's
+    /// notes in the folder index and never reads a row of `notes`: with long notes that
+    /// read the whole body of every match in the vault.
+    #[test]
+    fn a_search_in_a_small_folder_reads_no_note_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
+        for i in 0..8 {
+            vault.create_note("big", &format!("n{i}"), "words").unwrap();
+        }
+        vault.create_note("small", "one", "words").unwrap();
+        let plan = |folder: &str| {
+            let q = SearchQuery { text: "words".into(), folder: Some(folder.into()), author: Some("a".into()), ..Default::default() };
+            let (filters, _) = filters(&q);
+            let from = vault.word_from(&q, &filters).unwrap();
+            let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN SELECT notes_fts.rowid {from} ORDER BY notes_fts.rowid DESC LIMIT ?")).unwrap();
+            let mut rows = stmt.raw_query();
+            let mut out = Vec::new();
+            while let Some(r) = rows.next().unwrap() {
+                out.push(r.get::<_, String>(3).unwrap());
+            }
+            out.join("\n")
+        };
+        let small = plan("small");
+        assert!(small.contains("COVERING INDEX notes_list_folder") && !small.contains("PRIMARY KEY"), "{small}");
+        assert!(small.starts_with("SCAN notes_fts"), "the index is read once, not once per note of the folder: {small}");
+        let big = plan("big");
+        assert!(big.contains("PRIMARY KEY"), "{big}");
     }
 
     /// Without text, "Unread" and "Not finished" walk the vault newest first like no

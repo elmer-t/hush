@@ -526,3 +526,41 @@ fn phrase_order_at_1m_notes() {
         }
     }
 }
+
+/// A folder holding a small part of the vault is searched through its own notes (see
+/// `Vault::word_ranking`); a large one by joining the matches to their notes. Both give
+/// the folder's live matches, subfolders included, with the other filters applied.
+#[test]
+fn text_search_in_a_small_and_in_a_large_folder() {
+    let (_dir, mut vault) = common::vault();
+    let other: Vec<String> = (0..20).map(|i| format!("Other {i}")).collect();
+    let notes: Vec<NewNote> =
+        other.iter().map(|t| NewNote { folder: "archive", title: t, body: "a lighthouse far away", created_at: 1, updated_at: 1 }).collect();
+    vault.import_notes(&notes).unwrap();
+    vault.create_note("trips", "Coast", "---\nauthor: Ada\n---\nThe lighthouse at the coast. #sea").unwrap();
+    vault.create_note("trips/2020", "Fog", "---\nauthor: Bob\n---\nA lighthouse in the fog.").unwrap();
+    vault.create_note("trips", "Hills", "No tower here.").unwrap();
+    let gone = vault.create_note("trips", "Gone", "A lighthouse, trashed.").unwrap();
+    vault.trash_note(gone).unwrap();
+    vault.create_note("trips2", "Elsewhere", "A lighthouse in a folder with a longer name.").unwrap();
+
+    let in_folder = |folder: &str, text: &str| SearchQuery { text: text.into(), folder: Some(folder.into()), ..Default::default() };
+    let sorted = |q: &SearchQuery| {
+        let mut t = titles(&vault, q);
+        t.sort();
+        t
+    };
+    // 3 live notes of 24: the small-folder way.
+    assert_eq!(sorted(&in_folder("trips", "lighthouse")), ["Coast", "Fog"]);
+    assert_eq!(sorted(&in_folder("trips", "lightho")), ["Coast", "Fog"], "a word start");
+    assert_eq!(sorted(&in_folder("TRIPS/2020", "lighthouse")), ["Fog"], "folders ignore case");
+    assert_eq!(sorted(&SearchQuery { author: Some("ada".into()), ..in_folder("trips", "lighthouse") }), ["Coast"]);
+    assert_eq!(sorted(&SearchQuery { tags: vec!["sea".into()], ..in_folder("trips", "lighthouse") }), ["Coast"]);
+    assert_eq!(sorted(&in_folder("trips", "tower")), ["Hills"]);
+    assert!(sorted(&in_folder("trips", "budget")).is_empty());
+    let hit = &vault.search(&in_folder("trips/2020", "lighthouse")).unwrap()[0];
+    assert!(hit.snippet.as_deref().unwrap().contains("\u{2}lighthouse\u{3}"));
+    // 20 of 24: the large-folder way.
+    assert_eq!(sorted(&in_folder("archive", "lighthouse")).len(), 20);
+    assert!(sorted(&in_folder("archive", "coast")).is_empty());
+}
