@@ -227,6 +227,26 @@ fn snippets_highlight_the_phrase() {
     assert!(snippet.contains("\u{2}Years\u{3}") && snippet.contains("\u{2}9\u{3}"), "{snippet}");
 }
 
+/// A snippet comes from the body's own text for ASCII and accented Latin words, and
+/// from the index for scripts whose folding only the index knows: either way the match
+/// is marked.
+#[test]
+fn snippets_mark_matches_in_any_script() {
+    let (_dir, mut vault) = common::vault();
+    vault.create_note("", "Latin", "Een kopje koffie in het Café aan de haven.").unwrap();
+    vault.create_note("", "Greek", "Καλημέρα κόσμε, ΟΔΌΣ και θάλασσα.").unwrap();
+    vault.create_note("", "German", "Die Straße am Fluß entlang.").unwrap();
+    vault.create_note("", "Vietnamese", "Tiếng Việt rất hay.").unwrap();
+    let snippet = |t: &str| vault.search(&text(t)).unwrap().first().and_then(|h| h.snippet.clone()).unwrap_or_default();
+    assert!(snippet("cafe").contains("\u{2}Café\u{3}"), "{}", snippet("cafe"));
+    assert!(snippet("θάλασ").contains("\u{2}θάλασσα\u{3}"), "{}", snippet("θάλασ"));
+    // Only the index knows that `ế` folds to `e`.
+    assert!(snippet("tieng").contains("\u{2}Tiếng\u{3}"), "{}", snippet("tieng"));
+    assert!(snippet("strasse").is_empty() || snippet("strasse").contains('\u{2}'));
+    assert!(snippet("straße").contains("\u{2}Straße\u{3}"), "{}", snippet("straße"));
+    assert!(snippet("flu").contains("\u{2}Fluß\u{3}"), "{}", snippet("flu"));
+}
+
 #[test]
 fn a_very_broad_query_lists_the_newest_matches() {
     use hush_lib::db::{NewNote, RANK_LIMIT};
@@ -250,6 +270,12 @@ fn a_very_broad_query_lists_the_newest_matches() {
         .search_page(&SearchQuery { text: "common".into(), limit: Some(2), offset: 3, ..Default::default() })
         .unwrap();
     assert_eq!(next.hits.iter().map(|h| h.note.id).collect::<Vec<_>>(), [rare - 4, rare - 5]);
+    // A page past the newest `RANK_LIMIT` matches goes on in the same order to the end.
+    let last = vault
+        .search_page(&SearchQuery { text: "common".into(), limit: Some(5), offset: RANK_LIMIT as u32 - 1, ..Default::default() })
+        .unwrap();
+    assert!(last.newest_first);
+    assert_eq!(last.hits.iter().map(|h| h.note.id).collect::<Vec<_>>(), [2, 1]);
 
     // Narrow again: ranked.
     let page = vault.search_page(&text("rare")).unwrap();
