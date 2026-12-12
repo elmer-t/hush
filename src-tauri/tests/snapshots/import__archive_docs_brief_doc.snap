@@ -1,0 +1,13 @@
+---
+source: tests/import.rs
+expression: out
+---
+folder: archive/docs
+title: brief
+created: 2003-03-11 22:09 UTC (Document)
+updated: 2010-01-01 00:00 UTC
+-----
+---
+topic: archive
+---
+This is a simple file created with Word 97-SR2.

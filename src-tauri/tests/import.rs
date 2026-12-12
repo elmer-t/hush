@@ -112,7 +112,7 @@ fn fixture_files_are_cleaned() {
     }
     assert_eq!(
         unsupported,
-        ["archive/docs/brief.doc", "archive/docs/fake.txt", "archive/docs/scan.pdf", "attachments/photo.png"]
+        ["archive/docs/fake.txt", "archive/docs/scan.pdf", "attachments/photo.png"]
     );
 }
 
@@ -179,13 +179,14 @@ fn system_and_code_files_are_ignored_and_counted() {
 #[test]
 fn documents_are_judged_by_content_before_extension() {
     let source = tempfile::tempdir().unwrap();
-    let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+    // A binary Word format without a reader yet (Word 2; #282).
+    let word2 = b"\xDB\xA5\x2D\x00";
     let files: [(&str, Vec<u8>); 7] = [
         ("rich.doc", br"{\rtf1\ansi\deff0 Dear Jan,\par the ferry was \b late\b0  again.}".to_vec()),
         ("plain.doc", b"Dear Jan,\r\n\r\nThe ferry was late again.\r\n".to_vec()),
         ("page.wps", b"<html><body><p>Works export</p></body></html>".to_vec()),
-        ("real.doc", [ole.as_slice(), &[0u8; 600]].concat()),
-        ("real 2.doc", [ole.as_slice(), &[0u8; 600]].concat()),
+        ("real.doc", [word2.as_slice(), &[0u8; 600]].concat()),
+        ("real 2.doc", [word2.as_slice(), &[0u8; 600]].concat()),
         ("paper.pdf", b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj".to_vec()),
         ("empty.doc", Vec::new()),
     ];
@@ -200,7 +201,7 @@ fn documents_are_judged_by_content_before_extension() {
     let plain = import::prepare(source.path(), Path::new("plain.doc"), &rules).unwrap();
     assert!(plain.body.contains("The ferry was late again."), "{}", plain.body);
     let real = import::prepare(source.path(), Path::new("real.doc"), &rules).unwrap_err();
-    assert_eq!(real.to_string(), "Word document, not supported yet");
+    assert_eq!(real.to_string(), "Word 2 document, not supported yet");
 
     let (_dir, session) = unlocked();
     let report = run(&session, source.path(), false);
@@ -208,7 +209,7 @@ fn documents_are_judged_by_content_before_extension() {
     assert_eq!(
         report.unsupported,
         vec![
-            import::FormatCount { format: "Word document".into(), count: 2 },
+            import::FormatCount { format: "Word 2 document".into(), count: 2 },
             import::FormatCount { format: "PDF document".into(), count: 1 },
             import::FormatCount { format: "unrecognised .doc document".into(), count: 1 },
         ]
@@ -255,7 +256,7 @@ fn import_into_vault() {
             };
             assert_eq!(titles(v, email).len(), 4);
             let topic = SearchQuery { topic: Some("archive".into()), ..Default::default() };
-            assert_eq!(titles(v, topic).len(), 12, "topic defaults to the top-level folder");
+            assert_eq!(titles(v, topic).len(), 13, "topic defaults to the top-level folder");
             let letters = SearchQuery { folder: Some("archive/letters".into()), ..Default::default() };
             assert!(titles(v, letters).contains(&"letter to Jan (txt)".to_string()), "same-name files are kept apart");
             let cafe = SearchQuery { text: "café".into(), ..Default::default() };
