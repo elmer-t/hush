@@ -50,14 +50,22 @@ fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Docum
         return Some(Err(format!("could not be read: {e}")));
     }
     if doc::has_stream(&bytes, "WordDocument") {
-        Some(doc::convert(bytes).and_then(with_text))
+        match doc::convert(bytes) {
+            Ok(document) => Some(with_text(document)),
+            // The stream name was that of a Word file embedded in another program's
+            // file (a Works file, a message): not a Word file, so not a damaged one.
+            Err(doc::Failure::Unreadable(_)) if !claims_word => None,
+            Err(failure) => Some(Err(failure.reason())),
+        }
     } else if doc::has_stream(&bytes, "EncryptedPackage") {
-        // Word encrypts a .docx with a password by wrapping it in an OLE file.
-        Some(Err("password-protected".into()))
+        // Word encrypts a .docx with a password by wrapping it in an OLE file. Excel
+        // and PowerPoint do the same, so only a Word name is believed.
+        claims_word.then(|| Err("password-protected".into()))
     } else {
         // Behind a Word extension this is a Word file that lost its directory, or
         // another program's file with the wrong name. Elsewhere it is not ours.
-        formats::is_word_binary(ext).then(|| Err("damaged or not a readable Word file (no text stream)".into()))
+        formats::is_word_binary(ext)
+            .then(|| Err(doc::Failure::Unreadable("no text stream".into()).reason()))
     }
 }
 

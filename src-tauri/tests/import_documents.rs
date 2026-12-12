@@ -221,6 +221,8 @@ fn word_files_that_cannot_be_read_say_why() {
     let doc = fs::read(fixture("word/poi-SampleDoc.doc")).unwrap();
     let locked_docx = fs::read(fixture("office/locked.docx")).unwrap();
     let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+    let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let (embedded_name, encrypted_name) = (utf16("WordDocument"), utf16("EncryptedPackage"));
     let source = folder_with(&[
         ("half.doc", &doc[..doc.len() / 2]),
         // An encrypted .docx is an OLE file whatever its extension says.
@@ -229,6 +231,9 @@ fn word_files_that_cannot_be_read_say_why() {
         ("word for dos.doc", &[b"\x31\xBE\x00\x00".as_slice(), &[0u8; 600]].concat()),
         ("sheet.doc", &[ole.as_slice(), &[0u8; 2000]].concat()),
         ("works.wps", &[ole.as_slice(), &[0u8; 2000]].concat()),
+        // Another program's file that embeds a Word file carries its stream name.
+        ("embeds word.wps", &[ole.as_slice(), &[0u8; 2000], embedded_name.as_slice()].concat()),
+        ("locked sheet.bak", &[ole.as_slice(), &[0u8; 2000], encrypted_name.as_slice()].concat()),
         ("good.dot", &doc),
         ("renamed.bak", &doc),
     ]);
@@ -245,7 +250,7 @@ fn word_files_that_cannot_be_read_say_why() {
     let unsupported: Vec<(&str, usize)> = report.unsupported.iter().map(|u| (u.format.as_str(), u.count)).collect();
     assert_eq!(
         unsupported,
-        [("Windows Write or Word for DOS document", 1), ("Word 2 document", 1), ("Works document", 1)]
+        [("Works document", 2), ("Office document", 1), ("Windows Write or Word for DOS document", 1), ("Word 2 document", 1)]
     );
 }
 
@@ -256,13 +261,22 @@ fn every_truncation_of_a_word_file_is_survived() {
         let dir = tempfile::tempdir().unwrap();
         for end in (0..bytes.len()).step_by(bytes.len() / 120 + 1) {
             fs::write(dir.path().join("cut.doc"), &bytes[..end]).unwrap();
-            let _ = import::prepare(dir.path(), Path::new("cut.doc"), &[]);
+            no_panic(import::prepare(dir.path(), Path::new("cut.doc"), &[]));
         }
         for at in (0..bytes.len()).step_by(bytes.len() / 250 + 1) {
             let mut bad = bytes.clone();
             bad[at] ^= 0x5A;
             fs::write(dir.path().join("cut.doc"), &bad).unwrap();
-            let _ = import::prepare(dir.path(), Path::new("cut.doc"), &[]);
+            no_panic(import::prepare(dir.path(), Path::new("cut.doc"), &[]));
         }
+    }
+}
+
+/// The Word reader turns a panic on its own thread into an error. The release build
+/// aborts instead, so such an error fails the test like a panic here would.
+fn no_panic<T>(result: Result<T, import::PrepareError>) {
+    if let Err(e) = result {
+        let reason = e.to_string();
+        assert!(!reason.contains("reader panicked"), "{reason}");
     }
 }
