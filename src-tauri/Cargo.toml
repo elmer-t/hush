@@ -52,7 +52,7 @@ office_oxide = "=0.1.17"
 # PDF text (#277). Pinned for the same reason; no ICC colour code, which text does not need.
 pdf_oxide = { version = "=0.3.78", default-features = false, features = ["legacy-crypto"] }
 # Mail messages and .mht web archives (#281): MIME parsing only. 1.0 needs Rust 1.98.
-mail-parser = { version = "0.11", features = ["full_encoding"] }
+mail-parser = { version = "=0.11.9", features = ["full_encoding"] }
 
 # GPU embedding on Windows through DirectML (#105). `download-binaries` then fetches ONNX
 # Runtime's DirectML build, and `copy-dylibs` puts DirectML.dll next to the executable;

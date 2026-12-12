@@ -6,6 +6,7 @@
 use mail_parser::{MessageParser, MessagePart, MimeHeaders, PartType};
 
 use super::clean;
+use super::MAX_TEXT_BYTES;
 use super::document::Document;
 
 /// Converts a MIME file. `None` when it has no header a message starts with: such a
@@ -17,31 +18,55 @@ pub fn convert(bytes: &[u8], web_archive: bool) -> Option<Result<Document, Strin
     if !headers_found && message.content_type().is_none() {
         return None;
     }
-    let mut warnings = Vec::new();
-    // The parts the message shows as its body: the HTML one when there is one.
-    let html = message.html_bodies().find_map(|p| match &p.body {
-        PartType::Html(html) => Some(html.as_ref()),
-        _ => None,
-    });
-    let markdown = match html {
-        Some(html) => {
-            let (markdown, dropped) = clean::html_document(html);
-            warnings.extend(dropped);
-            markdown
-        }
-        None => message
-            .text_bodies()
-            .find_map(|p| match &p.body {
-                PartType::Text(text) => Some(text.replace("\r\n", "\n")),
-                _ => None,
-            })
-            .unwrap_or_default(),
+    // What the message shows as its body, in order: usually one part, but a mailing
+    // list footer or the text after an inline picture is a part of its own.
+    let mut body: Vec<&PartType> = if web_archive {
+        // The page: the first HTML part, wherever it is among the page's files.
+        message.parts.iter().map(|p| &p.body).filter(|b| matches!(b, PartType::Html(_))).take(1).collect()
+    } else {
+        message.html_bodies().map(|p| &p.body).collect()
     };
-    let (mut markdown, cleaned) = clean::clean(&markdown);
-    warnings.extend(cleaned);
+    if !body.iter().any(|b| matches!(b, PartType::Html(_))) && !web_archive {
+        body = message.text_bodies().map(|p| &p.body).collect();
+    }
+    let size: usize = body.iter().map(|b| if let PartType::Html(t) | PartType::Text(t) = b { t.len() } else { 0 }).sum();
+    if size as u64 > MAX_TEXT_BYTES {
+        // Before the converter builds a tree of it.
+        return Some(Err(format!("too large to import as text ({:.1} MB)", size as f64 / 1_048_576.0)));
+    }
+    let mut warnings = Vec::new();
+    let mut sections = Vec::new();
+    for part in body {
+        let (section, dropped) = match part {
+            PartType::Html(html) => {
+                let (markdown, mut dropped) = clean::html_document(html);
+                let (markdown, more) = clean::clean(&markdown);
+                dropped.extend(more);
+                (markdown, dropped)
+            }
+            PartType::Text(text) => clean::clean(&text.replace("\r\n", "\n")),
+            _ => continue,
+        };
+        for warning in dropped {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        if !section.trim().is_empty() {
+            sections.push(section.trim_end().to_string());
+        }
+    }
+    let mut markdown = sections.join("\n\n");
+    if !markdown.is_empty() {
+        markdown.push('\n');
+    }
 
-    let attachments: Vec<String> = if web_archive { Vec::new() } else { message.attachments().map(attachment_name).collect() };
-    if markdown.trim().is_empty() && attachments.is_empty() {
+    // A picture the HTML shows in place (it has a content id) is part of the page.
+    let attachments: Vec<String> = match web_archive {
+        true => Vec::new(),
+        false => message.attachments().filter(|p| p.content_id().is_none()).map(attachment_name).collect(),
+    };
+    if markdown.is_empty() && attachments.is_empty() {
         return Some(Err("no text in the message".into()));
     }
     if !attachments.is_empty() {
@@ -75,7 +100,9 @@ pub fn convert(bytes: &[u8], web_archive: bool) -> Option<Result<Document, Strin
         .map(|d| d.to_timestamp() * 1000)
         // 1980-01-01: an earlier date is an unset clock.
         .filter(|&ms| ms >= 315_532_800_000 && ms <= crate::db::now_ms());
-    Some(Ok(Document { markdown, created_at, warnings, title: subject, fields }))
+    // The headers say who wrote the message and when; a rule that reads the first
+    // lines of the text would find the headers of a quoted message instead.
+    Some(Ok(Document { markdown, created_at, warnings, title: subject, fields, fields_win: !web_archive }))
 }
 
 fn attachment_name(part: &MessagePart<'_>) -> String {
@@ -86,19 +113,10 @@ fn attachment_name(part: &MessagePart<'_>) -> String {
     }
 }
 
-/// A header value on one line, without control characters.
+/// A header value on one line, without control characters, cut at 200 characters.
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect()
-}
-
-/// Whether a file name is a number or a stock name, so that the subject makes the
-/// better title: `00012`, `3fa9c2`, `message`, `msg-12`.
-pub fn says_nothing(stem: &str) -> bool {
-    let letters: String = stem.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).collect();
-    let has_digit = stem.chars().any(|c| c.is_ascii_digit());
-    letters.is_empty()
-        || (has_digit && letters.chars().all(|c| ('a'..='f').contains(&c)))
-        || matches!(letters.as_str(), "msg" | "message" | "mail" | "email" | "noname" | "untitled" | "unknown")
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 #[cfg(test)]
@@ -146,12 +164,29 @@ mod tests {
     }
 
     #[test]
-    fn stock_file_names_say_nothing() {
-        for stem in ["00012", "3fa9c2", "message", "msg-12", "Mail (3)", "", "1"] {
-            assert!(says_nothing(stem), "{stem}");
-        }
-        for stem in ["Re_ ferry times", "ferry", "café", "abc", "2004 report"] {
-            assert!(!says_nothing(stem), "{stem}");
-        }
+    fn every_body_part_is_kept_in_order() {
+        let d = converted(
+            "From: jan@example.org\nSubject: List\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"b\"\n\n\
+             --b\nContent-Type: text/plain\n\nThe message itself.\n\
+             --b\nContent-Type: image/png\nContent-Disposition: inline\nContent-ID: <logo@x>\nContent-Transfer-Encoding: base64\n\niVBORw0KGgo=\n\
+             --b\nContent-Type: text/html\n\n<p>The <i>footer</i> of the list.</p>\n--b--\n",
+        );
+        assert_eq!(d.markdown, "The message itself.\n\nThe *footer* of the list.\n", "and the inline picture is no attachment");
+    }
+
+    #[test]
+    fn a_web_archive_is_its_first_html_part_wherever_it_is() {
+        let archive = "From: <Saved by a browser>\nSubject: Page\nMIME-Version: 1.0\nContent-Type: multipart/related; boundary=\"b\"\n\n\
+             --b\nContent-Type: text/css\nContent-Location: http://example.com/a.css\n\np { color: red }\n\
+             --b\nContent-Type: text/html\nContent-Location: http://example.com/\n\n<h1>Page</h1><p>Text of the page.</p>\n--b--\n";
+        let d = convert(archive.replace('\n', "\r\n").as_bytes(), true).unwrap().unwrap();
+        assert_eq!(d.markdown, "# Page\n\nText of the page.\n");
+        assert!(d.fields.is_empty() && !d.fields_win, "{:?}", d.fields);
+    }
+
+    #[test]
+    fn a_long_subject_is_cut() {
+        let d = converted(&format!("From: a@example.org\nSubject: {}\n\nText.\n", "word ".repeat(200)));
+        assert_eq!(d.title.unwrap().chars().count(), 200);
     }
 }

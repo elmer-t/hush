@@ -14,6 +14,9 @@ pub struct Document {
     pub title: Option<String>,
     /// Frontmatter fields for the note, such as a message's subject and sender.
     pub fields: Vec<(&'static str, String)>,
+    /// Whether `fields` and `created_at` go before what an import rule finds in the
+    /// text: true for a message, whose headers say who wrote it and when.
+    pub fields_win: bool,
 }
 
 /// A stretch of text with one formatting.

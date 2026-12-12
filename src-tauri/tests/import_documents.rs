@@ -398,6 +398,26 @@ fn mail_becomes_a_note_with_its_headers() {
 }
 
 #[test]
+fn the_headers_of_a_message_go_before_the_rules() {
+    use hush_lib::import::rules::Rule;
+    // The default rules read "From:", "Date:" and "Subject:" lines at the top of a
+    // text: in a reply those are the headers of the message that is quoted.
+    let reply = "From: Jan de Vries <jan@example.org>\r\nSubject: Re: Dr Jansen 2003-11-02\r\nDate: Fri, 12 Mar 2004 10:15:00 +0100\r\n\r\n\
+                 From: Piet <piet@example.org>\r\nDate: 1 Feb 2001\r\nSubject: Old news\r\n\r\nSee above.\r\n";
+    let source = folder_with(&[("00077.eml", reply.as_bytes()), ("Feb 2004.eml", reply.as_bytes())]);
+    let rules: Vec<_> = Rule::defaults().iter().map(|r| r.compile().unwrap()).collect();
+    let p = import::prepare(source.path(), Path::new("00077.eml"), &rules).unwrap();
+    assert_eq!(p.title, "Re: Dr Jansen 2003-11-02", "the subject, which no file-name rule has seen");
+    assert_eq!(p.created_from, CreatedFrom::Document);
+    assert_eq!(chrono::DateTime::from_timestamp_millis(p.created_at).unwrap().to_rfc3339(), "2004-03-12T09:15:00+00:00");
+    assert!(p.body.contains("author: Jan de Vries\n") && p.body.contains("author_email: jan@example.org\n"), "{}", p.body);
+    assert!(!p.body.contains("piet@example.org\n---") && !p.body.contains("author: Piet"), "{}", p.body);
+    assert!(!p.body.contains("dream"), "no tag from a rule on the file name:\n{}", p.body);
+    // A name with a month in it says something.
+    assert_eq!(import::prepare(source.path(), Path::new("Feb 2004.eml"), &rules).unwrap().title, "Feb 2004");
+}
+
+#[test]
 fn a_web_archive_is_its_page() {
     let p = prepare("mail/harbour.mht").unwrap();
     assert_eq!(p.title, "harbour");
@@ -413,12 +433,13 @@ fn a_web_archive_is_its_page() {
 
 #[test]
 fn ansi_text_keeps_its_columns() {
-    let p = prepare("mail/welcome.ans").unwrap();
+    let p = prepare("ansi/welcome.ans").unwrap();
     assert_eq!(p.title, "welcome");
+    assert_eq!(p.created_from, CreatedFrom::Modified, "the file's own date: the record after Ctrl-Z is not read");
     let screen = "```\n╔══════════════════════╗\n║  FERRY BBS           ║\n║  café open 6─9        ║\n╚══════════════════════╝\n```\n";
     assert!(p.body.ends_with(screen), "{}", p.body);
     // The same behind a text extension, found by its first bytes.
-    let p = prepare("mail/menu.txt").unwrap();
+    let p = prepare("ansi/menu.txt").unwrap();
     assert!(p.body.ends_with("```\n[1] Timetable\n[2] Café prices\n```\n"), "{}", p.body);
 }
 
@@ -426,7 +447,7 @@ fn ansi_text_keeps_its_columns() {
 fn mail_that_is_damaged_or_no_mail_is_survived() {
     let eml = fs::read(fixture("mail/00012.eml")).unwrap();
     let mht = fs::read(fixture("mail/harbour.mht")).unwrap();
-    let ans = fs::read(fixture("mail/welcome.ans")).unwrap();
+    let ans = fs::read(fixture("ansi/welcome.ans")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for (name, bytes) in [("cut.eml", &eml), ("cut.mht", &mht), ("cut.ans", &ans)] {
         for end in 0..bytes.len() {
@@ -454,6 +475,10 @@ fn mail_that_is_damaged_or_no_mail_is_survived() {
     assert!(saved.body.contains("Subject: Ferry times"), "the headers are still text:\n{}", saved.body);
     let photos = import::prepare(source.path(), Path::new("only attachments.eml"), &[]).unwrap();
     assert!(photos.body.ends_with("**Attachments (not imported):** a.png\n"), "{}", photos.body);
+    // Colour codes in UTF-8 text of today: not DOS text.
+    fs::write(source.path().join("capture.txt"), "\u{1b}[1mcafé\u{1b}[0m open\n").unwrap();
+    let capture = import::prepare(source.path(), Path::new("capture.txt"), &[]).unwrap();
+    assert!(capture.body.contains("café") && !capture.body.contains("```"), "{}", capture.body);
     let empty = import::prepare(source.path(), Path::new("empty.eml"), &[]).unwrap_err();
     assert_eq!(empty.to_string(), "no text in the message");
 }
