@@ -272,6 +272,138 @@ fn every_truncation_of_a_word_file_is_survived() {
     }
 }
 
+#[test]
+fn pdf_files_become_paragraphs() {
+    let p = prepare("pdf/report-libreoffice.pdf").unwrap();
+    assert_eq!(p.title, "report-libreoffice", "the title is the file name, not the PDF's title field");
+    for paragraph in [
+        "Harbour report\n",
+        "The ferry to Vlieland left forty minutes late on Monday because the tide was lower than the table said, and the skipper would not take the short channel with a full deck of cars. Café prices on board rose to €4,50, which nobody liked.\n",
+        "Zażółć gęślą jaźń. The new timetable starts in April:",
+        // The second page follows after a blank line, without a marker or a page number.
+        "Second page\n\nThe second page holds the list of repairs.",
+    ] {
+        assert!(p.body.contains(paragraph), "{paragraph:?} missing from:\n{}", p.body);
+    }
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(p.created_from, CreatedFrom::Document);
+    assert_eq!(chrono::DateTime::from_timestamp_millis(p.created_at).unwrap().to_rfc3339(), "2026-12-12T11:20:23+00:00");
+    insta::assert_snapshot!("pdf_report-libreoffice", p.body);
+
+    // Two columns: the left one whole, then the right one, each paragraph on one line.
+    let p = prepare("pdf/two-columns.pdf").unwrap();
+    assert_eq!(p.title, "two-columns");
+    let marks: Vec<usize> = (0..8)
+        .map(|i| format!("(L{i})"))
+        .chain(["Evening".to_string()])
+        .chain((0..16).map(|i| format!("(R{i})")))
+        .map(|mark| p.body.find(&mark).unwrap_or_else(|| panic!("{mark} missing from:\n{}", p.body)))
+        .collect();
+    assert!(marks.is_sorted(), "reading order: {marks:?}\n{}", p.body);
+    assert!(
+        p.body.contains("Freight goes on first. Cars wait on the east side of the quay until the deck hand waves them on, one row at a time, heaviest in the middle. (L1)\n"),
+        "{}",
+        p.body
+    );
+    insta::assert_snapshot!("pdf_two-columns", p.body);
+
+    // Only an owner password (no copying, no printing): it opens like any PDF.
+    let p = prepare("pdf/print-only.pdf").unwrap();
+    assert!(p.body.contains("The second page holds the list of repairs."), "{}", p.body);
+    assert_eq!(p.created_from, CreatedFrom::Document, "the date is encrypted too");
+}
+
+#[test]
+fn pdf_files_that_cannot_be_read_say_why() {
+    assert_eq!(prepare("pdf/scanned.pdf").unwrap_err().to_string(), "no text, scanned pages");
+    assert_eq!(prepare("pdf/locked.pdf").unwrap_err().to_string(), "password-protected");
+    assert_eq!(prepare("pdf/locked-rc4.pdf").unwrap_err().to_string(), "password-protected");
+
+    let pdf = fs::read(fixture("pdf/report-libreoffice.pdf")).unwrap();
+    let source = folder_with(&[
+        ("half.pdf", &pdf[..pdf.len() / 2]),
+        ("stub.pdf", b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj"),
+        ("renamed.dat", &pdf),
+        ("scan.pdf", &fs::read(fixture("pdf/scanned.pdf")).unwrap()),
+    ]);
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), true);
+    assert_eq!(report.imported, 1, "a PDF is read behind any extension");
+    assert!(report.unsupported.is_empty(), "{:?}", report.unsupported);
+    let skipped: Vec<(&str, &str)> = report.skipped.iter().map(|s| (s.path.as_str(), s.message.as_str())).collect();
+    assert_eq!(skipped.len(), 3, "{skipped:?}");
+    assert_eq!(skipped[0].0, "half.pdf");
+    assert!(skipped[0].1.starts_with("damaged or not a readable PDF"), "{}", skipped[0].1);
+    assert_eq!(skipped[1], ("scan.pdf", "no text, scanned pages"));
+    assert!(skipped[2].1.starts_with("damaged or not a readable PDF"), "{}", skipped[2].1);
+}
+
+#[test]
+fn every_truncation_of_a_pdf_is_survived() {
+    // The release build aborts on a panic: a damaged file must give an error or text.
+    // Fewer copies of the encrypted files: deriving their keys is slow in a debug build.
+    for (name, cuts, flips) in [
+        ("pdf/report-libreoffice.pdf", 150, 400),
+        ("pdf/two-columns.pdf", 150, 400),
+        ("pdf/scanned.pdf", 150, 400),
+        ("pdf/locked.pdf", 30, 60),
+        ("pdf/locked-rc4.pdf", 30, 60),
+        ("pdf/print-only.pdf", 30, 60),
+    ] {
+        let bytes = fs::read(fixture(name)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for end in (0..bytes.len()).step_by(bytes.len() / cuts + 1) {
+            fs::write(dir.path().join("cut.pdf"), &bytes[..end]).unwrap();
+            let _ = import::prepare(dir.path(), Path::new("cut.pdf"), &[]);
+        }
+        for at in (0..bytes.len()).step_by(bytes.len() / flips + 1) {
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x5A;
+            fs::write(dir.path().join("cut.pdf"), &bad).unwrap();
+            let _ = import::prepare(dir.path(), Path::new("cut.pdf"), &[]);
+        }
+    }
+}
+
+/// For a folder of real files, which the repository does not hold:
+/// `HUSH_DOCUMENT_SAMPLES=<folder> cargo test --release --test import_documents real_documents -- --ignored --nocapture`.
+/// Prints what each file gives and how long it takes, then reads damaged copies of it.
+#[test]
+#[ignore = "needs HUSH_DOCUMENT_SAMPLES"]
+fn real_documents_are_read_and_damaged_copies_survived() {
+    let samples = PathBuf::from(std::env::var("HUSH_DOCUMENT_SAMPLES").expect("HUSH_DOCUMENT_SAMPLES"));
+    let scan = import::scan(&samples).unwrap();
+    for rel in &scan.files {
+        let started = std::time::Instant::now();
+        let result = import::prepare(&samples, rel, &[]);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        match &result {
+            Ok(p) => println!("{}: {} characters, {} warnings, {ms:.0} ms", rel.display(), p.body.chars().count(), p.warnings.len()),
+            Err(e) => println!("{}: {e} ({ms:.0} ms)", rel.display()),
+        }
+        no_panic(result);
+        let bytes = fs::read(samples.join(rel)).unwrap();
+        let name = format!("cut.{}", rel.extension().unwrap_or_default().to_string_lossy());
+        let dir = tempfile::tempdir().unwrap();
+        let mut slowest = 0f64;
+        let mut damaged = |bytes: &[u8]| {
+            fs::write(dir.path().join(&name), bytes).unwrap();
+            let started = std::time::Instant::now();
+            no_panic(import::prepare(dir.path(), Path::new(&name), &[]));
+            slowest = slowest.max(started.elapsed().as_secs_f64());
+        };
+        for end in (0..bytes.len()).step_by(bytes.len() / 150 + 1) {
+            damaged(&bytes[..end]);
+        }
+        for at in (0..bytes.len()).step_by(bytes.len() / 400 + 1) {
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x5A;
+            damaged(&bad);
+        }
+        println!("    damaged copies: slowest {slowest:.2} s");
+    }
+}
+
 /// The Word reader turns a panic on its own thread into an error. The release build
 /// aborts instead, so such an error fails the test like a panic here would.
 fn no_panic<T>(result: Result<T, import::PrepareError>) {

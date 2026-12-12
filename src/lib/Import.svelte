@@ -388,7 +388,7 @@
             {@render messages(report.skipped.map((m) => ({ file: m.path, text: m.message })))}
             {@render more(report.skippedCount, report.skipped.length)}
           {:else}
-            <p class="muted">Hush can't read these formats yet (PDFs, spreadsheets, images, …). The files stay in the folder.</p>
+            <p class="muted">Hush can't read these formats yet (spreadsheets, images, archives, …). The files stay in the folder.</p>
             <ul class="chips">
               {#each report.unsupported as u (u.format)}
                 <li class="chip outline">{u.format} {u.count.toLocaleString()}</li>

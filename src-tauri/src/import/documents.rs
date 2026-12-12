@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::document::Document;
 use super::zipfile::Archive;
-use super::{doc, docx, formats, odt};
+use super::{doc, docx, formats, odt, pdf};
 
 /// A source file larger than this is not read into memory to look inside it.
 pub const MAX_SOURCE_BYTES: u64 = 100 * 1024 * 1024;
@@ -34,21 +34,35 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
     if head.starts_with(formats::OLE_MAGIC) {
         return ole(&ext, file, len);
     }
+    if head.starts_with(formats::PDF_MAGIC) {
+        // The same signature names a "PDF document" behind any extension since #274.
+        return Some(whole(file, len).and_then(pdf::convert));
+    }
     None
+}
+
+/// The whole file in memory, for a reader that wants it so.
+fn whole<R: Read + Seek>(file: &mut R, len: u64) -> Result<Vec<u8>, String> {
+    if len > MAX_SOURCE_BYTES {
+        return Err(source_too_large(len));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)).map_err(|e| format!("could not be read: {e}"))?;
+    Ok(bytes)
 }
 
 /// An OLE file: a Word document, an encrypted `.docx`, or something else (a sheet, a
 /// Works file) that no reader here knows.
 fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Document, String>> {
     let claims_word = formats::is_word_binary(ext) || formats::is_zipped_document(ext);
-    if len > MAX_SOURCE_BYTES {
+    if len > MAX_SOURCE_BYTES && !claims_word {
         // Only a file that claims to be a document is reported; others are counted.
-        return claims_word.then(|| Err(source_too_large(len)));
+        return None;
     }
-    let mut bytes = Vec::with_capacity(len as usize);
-    if let Err(e) = file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)) {
-        return Some(Err(format!("could not be read: {e}")));
-    }
+    let bytes = match whole(file, len) {
+        Ok(bytes) => bytes,
+        Err(reason) => return Some(Err(reason)),
+    };
     if doc::has_stream(&bytes, "WordDocument") {
         match doc::convert(bytes) {
             Ok(document) => Some(with_text(document)),

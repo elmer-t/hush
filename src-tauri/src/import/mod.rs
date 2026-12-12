@@ -20,6 +20,7 @@ mod documents;
 mod docx;
 pub mod formats;
 mod odt;
+mod pdf;
 mod rtf;
 pub mod rules;
 mod xml;

@@ -49,6 +49,8 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 quick-xml = "0.42"
 # Word .doc files (#276). Pinned: a young crate, checked on real and damaged files at this version.
 office_oxide = "=0.1.17"
+# PDF text (#277). Pinned for the same reason; no ICC colour code, which text does not need.
+pdf_oxide = { version = "=0.3.78", default-features = false, features = ["legacy-crypto"] }
 
 # GPU embedding on Windows through DirectML (#105). `download-binaries` then fetches ONNX
 # Runtime's DirectML build, and `copy-dylibs` puts DirectML.dll next to the executable;
