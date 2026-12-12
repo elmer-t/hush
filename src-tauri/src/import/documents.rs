@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::document::Document;
 use super::zipfile::Archive;
-use super::{docx, formats, odt};
+use super::{doc, docx, formats, odt};
 
 /// A source file larger than this is not read into memory to look inside it.
 pub const MAX_SOURCE_BYTES: u64 = 100 * 1024 * 1024;
@@ -31,32 +31,47 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
             None
         };
     }
-    // Word encrypts a .docx with a password by wrapping it in an OLE file.
-    if head.starts_with(formats::OLE_MAGIC) && formats::is_zipped_document(&ext) {
-        return match is_encrypted_package(file, len) {
-            Ok(true) => Some(Err("password-protected".into())),
-            Ok(false) => None,
-            Err(e) => Some(Err(e)),
-        };
+    if head.starts_with(formats::OLE_MAGIC) {
+        return ole(&ext, file, len);
     }
     None
+}
+
+/// An OLE file: a Word document, an encrypted `.docx`, or something else (a sheet, a
+/// Works file) that no reader here knows.
+fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Document, String>> {
+    let claims_word = formats::is_word_binary(ext) || formats::is_zipped_document(ext);
+    if len > MAX_SOURCE_BYTES {
+        // Only a file that claims to be a document is reported; others are counted.
+        return claims_word.then(|| Err(source_too_large(len)));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    if let Err(e) = file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)) {
+        return Some(Err(format!("could not be read: {e}")));
+    }
+    if doc::has_stream(&bytes, "WordDocument") {
+        match doc::convert(bytes) {
+            Ok(document) => Some(with_text(document)),
+            // The stream name was that of a Word file embedded in another program's
+            // file (a Works file, a message): not a Word file, so not a damaged one.
+            Err(doc::Failure::Unreadable(_)) if !claims_word => None,
+            Err(failure) => Some(Err(failure.reason())),
+        }
+    } else if doc::has_stream(&bytes, "EncryptedPackage") {
+        // Word encrypts a .docx with a password by wrapping it in an OLE file. Excel
+        // and PowerPoint do the same, so only a Word name is believed.
+        claims_word.then(|| Err("password-protected".into()))
+    } else {
+        // Behind a Word extension this is a Word file that lost its directory, or
+        // another program's file with the wrong name. Elsewhere it is not ours.
+        formats::is_word_binary(ext)
+            .then(|| Err(doc::Failure::Unreadable("no text stream".into()).reason()))
+    }
 }
 
 /// A document without any text (pictures only) is not worth an empty note.
 fn with_text(document: Document) -> Result<Document, String> {
     if document.markdown.trim().is_empty() { Err("no text in the document".into()) } else { Ok(document) }
-}
-
-/// Whether an OLE file holds an `EncryptedPackage` stream: an encrypted Office document.
-fn is_encrypted_package<R: Read + Seek>(file: &mut R, len: u64) -> Result<bool, String> {
-    if len > MAX_SOURCE_BYTES {
-        return Err(source_too_large(len));
-    }
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)).map_err(|e| format!("could not be read: {e}"))?;
-    // Stream names are stored as UTF-16.
-    let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    Ok(bytes.windows(name.len()).any(|w| w == name))
 }
 
 pub fn source_too_large(len: u64) -> String {

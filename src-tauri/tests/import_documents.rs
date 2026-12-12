@@ -169,3 +169,114 @@ fn a_document_without_text_is_skipped() {
     assert_eq!(report.imported, 0);
     assert_eq!(report.skipped[0].message, "no text in the document");
 }
+
+#[test]
+fn word_binary_files_keep_their_text() {
+    let p = prepare("word/ferry-libreoffice.doc").unwrap();
+    for expected in [
+        "# Ferry notes",
+        "The ferry to **Vlieland** was *late* again.",
+        "Café prices rose to €4,50 — naïve of us to expect otherwise.",
+        "## What we took",
+        "- Bread\n- Cheese\n    - Old Gouda\n- A map\n",
+        "- Board at nine\n- Arrive at eleven\n",
+        "| Day | Departure |\n| --- | --- |\n| Monday | 09:00 |\n| Tuesday | 10:30 |\n",
+        "See the [ferry site](https://example.com/ferry) for more.",
+        "Zażółć gęślą jaźń. Ελληνικά. 日本語.",
+        "Forty minutes, said the skipper.",
+    ] {
+        assert!(p.body.contains(expected), "{expected:?} missing from:\n{}", p.body);
+    }
+    assert_eq!((p.title.as_str(), p.folder.as_str()), ("ferry-libreoffice", "word"));
+    insta::assert_snapshot!("word_ferry-libreoffice_doc", p.body);
+
+    // Saved by Word itself, from Word 6 to 2003.
+    for (name, expected) in [
+        ("word/poi-simple.doc", vec!["This is a simple file created with Word 97-SR2."]),
+        ("word/poi-SampleDoc.doc", vec!["I am a test document", "This is page 1", "This is page two"]),
+        (
+            "word/poi-HeaderFooterUnicode.doc",
+            vec!["GBP - £", "EUR - €", "Molière", "L'Avare ou l'École du mensonge", "*Les Précieuses ridicules.*"],
+        ),
+        ("word/poi-Word95.doc", vec!["The quick brown fox jumps over the lazy dog", "Last (4th) paragraph."]),
+        ("word/poi-Word6.doc", vec!["The quick brown fox jumps over the lazy dog"]),
+    ] {
+        let p = prepare(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        for text in expected {
+            assert!(p.body.contains(text), "{name}: {text:?} missing from:\n{}", p.body);
+        }
+        insta::assert_snapshot!(name.replace(['/', '.'], "_"), p.body);
+    }
+    // Headers and footers are dropped, as for .docx.
+    let p = prepare("word/poi-HeaderFooterUnicode.doc").unwrap();
+    assert!(!p.body.contains("simple header") && !p.body.contains("The footer"), "{}", p.body);
+    assert_eq!(p.created_from, CreatedFrom::Document);
+    assert_eq!(chrono::DateTime::from_timestamp_millis(p.created_at).unwrap().to_rfc3339(), "2008-08-09T17:33:00+00:00");
+}
+
+#[test]
+fn word_files_that_cannot_be_read_say_why() {
+    assert_eq!(prepare("word/poi-PasswordProtected.doc").unwrap_err().to_string(), "password-protected");
+
+    let doc = fs::read(fixture("word/poi-SampleDoc.doc")).unwrap();
+    let locked_docx = fs::read(fixture("office/locked.docx")).unwrap();
+    let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+    let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let (embedded_name, encrypted_name) = (utf16("WordDocument"), utf16("EncryptedPackage"));
+    let source = folder_with(&[
+        ("half.doc", &doc[..doc.len() / 2]),
+        // An encrypted .docx is an OLE file whatever its extension says.
+        ("locked.doc", &locked_docx),
+        ("word 2.doc", &[b"\xDB\xA5\x2D\x00".as_slice(), &[0u8; 600]].concat()),
+        ("word for dos.doc", &[b"\x31\xBE\x00\x00".as_slice(), &[0u8; 600]].concat()),
+        ("sheet.doc", &[ole.as_slice(), &[0u8; 2000]].concat()),
+        ("works.wps", &[ole.as_slice(), &[0u8; 2000]].concat()),
+        // Another program's file that embeds a Word file carries its stream name.
+        ("embeds word.wps", &[ole.as_slice(), &[0u8; 2000], embedded_name.as_slice()].concat()),
+        ("locked sheet.bak", &[ole.as_slice(), &[0u8; 2000], encrypted_name.as_slice()].concat()),
+        ("good.dot", &doc),
+        ("renamed.bak", &doc),
+    ]);
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), true);
+    assert_eq!(report.imported, 2, "a Word file is read behind any extension");
+    let skipped: Vec<(&str, &str)> = report.skipped.iter().map(|s| (s.path.as_str(), s.message.as_str())).collect();
+    assert_eq!(skipped.len(), 3, "{skipped:?}");
+    assert_eq!(skipped[0].0, "half.doc");
+    assert!(skipped[0].1.starts_with("damaged or not a readable Word file"), "{}", skipped[0].1);
+    assert_eq!(skipped[1], ("locked.doc", "password-protected"));
+    assert_eq!(skipped[2], ("sheet.doc", "damaged or not a readable Word file (no text stream)"));
+    // Older than Word 6, or not Word at all: named, for the text-salvage issue.
+    let unsupported: Vec<(&str, usize)> = report.unsupported.iter().map(|u| (u.format.as_str(), u.count)).collect();
+    assert_eq!(
+        unsupported,
+        [("Works document", 2), ("Office document", 1), ("Windows Write or Word for DOS document", 1), ("Word 2 document", 1)]
+    );
+}
+
+#[test]
+fn every_truncation_of_a_word_file_is_survived() {
+    for name in ["word/ferry-libreoffice.doc", "word/poi-SampleDoc.doc", "word/poi-Word95.doc", "word/poi-Word6.doc"] {
+        let bytes = fs::read(fixture(name)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for end in (0..bytes.len()).step_by(bytes.len() / 120 + 1) {
+            fs::write(dir.path().join("cut.doc"), &bytes[..end]).unwrap();
+            no_panic(import::prepare(dir.path(), Path::new("cut.doc"), &[]));
+        }
+        for at in (0..bytes.len()).step_by(bytes.len() / 250 + 1) {
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x5A;
+            fs::write(dir.path().join("cut.doc"), &bad).unwrap();
+            no_panic(import::prepare(dir.path(), Path::new("cut.doc"), &[]));
+        }
+    }
+}
+
+/// The Word reader turns a panic on its own thread into an error. The release build
+/// aborts instead, so such an error fails the test like a panic here would.
+fn no_panic<T>(result: Result<T, import::PrepareError>) {
+    if let Err(e) = result {
+        let reason = e.to_string();
+        assert!(!reason.contains("reader panicked"), "{reason}");
+    }
+}

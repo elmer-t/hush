@@ -14,6 +14,7 @@
 
 pub mod clean;
 mod dates;
+mod doc;
 mod document;
 mod documents;
 mod docx;

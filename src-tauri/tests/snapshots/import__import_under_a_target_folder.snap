@@ -3,6 +3,7 @@ source: tests/import.rs
 expression: "format!(\"{folders}-----\\n{}\", out.join(\"\\n\"))"
 ---
 OldVault (1)
+OldVault/archive/docs (1)
 OldVault/archive/forum (2)
 OldVault/archive/letters (4)
 OldVault/archive/misc (4)
@@ -13,6 +14,7 @@ OldVault/journal/2005 (2)
 OldVault/work (3)
 -----
 OldVault/README topic=-
+OldVault/archive/docs/brief topic=archive
 OldVault/archive/forum/thread-0001 topic=archive
 OldVault/archive/forum/thread-0002 topic=archive
 OldVault/archive/letters/Brief (concept) 2 topic=archive
