@@ -17,6 +17,43 @@ const SHORT_CHARS: usize = 400;
 /// The longest chapter title used in a note title.
 const MAX_TITLE_CHARS: usize = 100;
 
+/// Tags nested deeper than this in a chapter are not converted: the HTML converter
+/// walks the tree by recursion, and a stack overflow would close the app.
+pub const MAX_HTML_NESTING: usize = 200;
+/// The longest value of a frontmatter field. It is written on every chapter.
+pub const MAX_FIELD_CHARS: usize = 300;
+
+/// A field value of at most [`MAX_FIELD_CHARS`] characters.
+pub fn cut(value: &str) -> String {
+    if value.chars().count() <= MAX_FIELD_CHARS {
+        return value.to_string();
+    }
+    value.chars().take(MAX_FIELD_CHARS).collect::<String>().trim_end().to_string() + "…"
+}
+
+/// How deep the tags of `html` are nested, counted as a browser would not: every
+/// opening tag that is not closed counts, so the result is never too low.
+pub fn nesting(html: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let bytes = html.as_bytes();
+    for (i, _) in html.match_indices('<') {
+        match bytes.get(i + 1) {
+            Some(b'/') => depth = depth.saturating_sub(1),
+            Some(c) if c.is_ascii_alphabetic() => {
+                let end = html[i..].find('>').map_or(html.len(), |e| i + e);
+                let name: String = html[i + 1..end].chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+                let void = matches!(name.as_str(), "br" | "hr" | "img" | "meta" | "link" | "input" | "col" | "area" | "base" | "wbr");
+                if !void && !html[..end].ends_with('/') {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+            }
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// A book as its reader found it.
 #[derive(Debug, Default)]
 pub struct Book {
@@ -39,6 +76,36 @@ pub struct Chapter {
 
 /// The Markdown link target for chapter `index` of [`Book::chapters`], for readers to
 /// write and [`entries`] to turn into a wikilink.
+/// The most chapters one book may have.
+pub const MAX_CHAPTERS: usize = 10_000;
+
+static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\[\]]*\]\([^()]*\)").unwrap());
+static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
+
+/// `text` without its images, which are not imported.
+pub fn without_images(text: &str) -> std::borrow::Cow<'_, str> {
+    IMAGE.replace_all(text, "")
+}
+
+/// `text` with at most one blank line in a row: where an image stood.
+pub fn single_blank_lines(text: &str) -> String {
+    BLANK_LINES.replace_all(text, "\n\n").into_owned()
+}
+
+/// `markdown` with `rewrite` applied to everything outside its code blocks. Those
+/// stay as they are: a book about Markdown shows links and images as text.
+pub fn outside_code(markdown: &str, rewrite: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut code = false;
+    for piece in markdown.split_inclusive("```") {
+        let (text, fence) = piece.strip_suffix("```").map_or((piece, ""), |text| (text, "```"));
+        if code { out.push_str(text) } else { out.push_str(&rewrite(text)) }
+        out.push_str(fence);
+        code ^= !fence.is_empty();
+    }
+    out
+}
+
 pub fn chapter_link(index: usize) -> String {
     format!("chapter:{index}")
 }
