@@ -2029,6 +2029,7 @@ name = "hush"
 version = "0.4.0"
 dependencies = [
  "chrono",
+ "flate2",
  "half",
  "htmd",
  "insta",

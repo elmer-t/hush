@@ -47,6 +47,8 @@ sha2 = "0.10"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42"
+# .gz files (#278); the same inflate code the zip crate uses.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Word .doc files (#276). Pinned: a young crate, checked on real and damaged files at this version.
 office_oxide = "=0.1.17"
 # PDF text (#277). Pinned for the same reason; no ICC colour code, which text does not need.
