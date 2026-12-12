@@ -43,7 +43,8 @@ pub fn chapter_link(index: usize) -> String {
     format!("chapter:{index}")
 }
 
-static CHAPTER_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\[\]]*)\]\(chapter:(\d+)\)").unwrap());
+static CHAPTER_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(chapter:(\d+)\)").unwrap());
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^#{1,6}[ \t]+(.+?)[ \t#]*$").unwrap());
 
 /// The notes of the book at `rel`: one per chapter, in a folder named after the book
@@ -66,11 +67,13 @@ pub fn entries(rel: &Path, extension: &str, book: Book, modified: i64, rules: &[
     // `12345.epub` says less than the title inside it.
     let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let folder_name = match &book.title {
-        Some(title) if says_nothing(&stem) => sanitize_title(title, &mut unused),
-        _ => stem,
+        Some(title) if says_nothing(&stem) => title,
+        _ => &stem,
     };
-    // A `:` after one letter would read as a drive on Windows when joined to a path.
-    let folder_name = folder_name.replace(':', " -");
+    // The folder is part of every link to a chapter, so it holds no `[`, `|` or `#`
+    // either. No `:`: after one letter it would read as a drive on Windows when the
+    // name is joined to a path.
+    let folder_name = sanitize_title(folder_name, &mut unused).replace(':', " -");
     let folder = rel.with_file_name(&folder_name);
 
     let width = groups.len().to_string().len().max(2);
@@ -79,7 +82,12 @@ pub fn entries(rel: &Path, extension: &str, book: Book, modified: i64, rules: &[
         .enumerate()
         .map(|(n, group)| {
             let title = group_title(&book, group).unwrap_or_else(|| book.title.clone().unwrap_or_else(|| folder_name.clone()));
-            sanitize_title(&format!("{:0width$} {title}", n + 1), &mut unused)
+            let name = sanitize_title(&format!("{:0width$} {title}", n + 1), &mut unused);
+            // A link target that ends in `.md` is read as a file name and loses it.
+            match name.len().checked_sub(3).filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".md")) {
+                Some(at) => format!("{} md", &name[..at]),
+                None => name,
+            }
         })
         .collect();
     // Which note each chapter ended up in.
@@ -99,14 +107,16 @@ pub fn entries(rel: &Path, extension: &str, book: Book, modified: i64, rules: &[
                 group.chapters.iter().map(|&c| book.chapters[c].markdown.trim()).filter(|t| !t.is_empty()).collect();
             let text = text.join("\n\n");
             let markdown = CHAPTER_LINK.replace_all(&text, |found: &regex::Captures| {
-                let label = found[1].replace('|', "/");
+                // On one line and without what would end the link early.
+                let label = found[1].replace('|', "/").replace('[', "(").replace(']', ")");
+                let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
                 match found[2].parse::<usize>().ok().and_then(|c| note_of.get(c)) {
                     // To this note itself, or to a piece that is in no note: the words stay.
                     Some(&target) if target != n && target != usize::MAX => {
                         let to = format!("{folder_name}/{}", names[target]);
-                        if label.trim().is_empty() { format!("[[{to}]]") } else { format!("[[{to}|{}]]", label.trim()) }
+                        if label.is_empty() { format!("[[{to}]]") } else { format!("[[{to}|{label}]]") }
                     }
-                    _ => label,
+                    _ => found[1].to_string(),
                 }
             });
             let entry_rel = folder.join(format!("{}.{extension}", names[n]));
@@ -148,11 +158,12 @@ fn groups(chapters: &[Chapter]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut short: Vec<usize> = Vec::new();
     for (i, chapter) in chapters.iter().enumerate() {
-        if weight(chapter) >= SHORT_CHARS {
+        let weight = weight(chapter);
+        if weight >= SHORT_CHARS {
             let mut members = std::mem::take(&mut short);
             members.push(i);
             groups.push(Group { chapters: members, main: i });
-        } else if weight(chapter) > 0 {
+        } else if weight > 0 {
             short.push(i);
         }
     }
@@ -218,7 +229,7 @@ mod tests {
             chapters: vec![
                 chapter(Some("Cover"), ""),
                 chapter(Some("Title page"), "**Moby-Dick**\n\nHerman Melville"),
-                chapter(Some("Loomings"), &long("# CHAPTER 1\n\nSee [the chapel](chapter:3) and [the cover](chapter:0).")),
+                chapter(Some("Loomings"), &long("# CHAPTER 1\n\nSee [the chapel](chapter:3) and [the cover](chapter:0). Note [[1]](chapter:3), [see\nbelow](chapter:3).")),
                 chapter(None, &long("## The *Chapel*\n\nBack to [Loomings](chapter:2), or [here](chapter:3).")),
                 chapter(None, "Printed in Nantucket."),
             ],
@@ -235,6 +246,7 @@ mod tests {
         assert!(second.trim_end().ends_with("Printed in Nantucket."));
         // Links: to another note a wikilink, to this note or to nothing the words.
         assert!(first.contains("See [[moby dick/02 The Chapel|the chapel]] and the cover."), "{first}");
+        assert!(first.contains("Note [[moby dick/02 The Chapel|(1)]], [[moby dick/02 The Chapel|see below]]."), "{first}");
         assert!(second.contains("Back to [[moby dick/01 Loomings|Loomings]], or here."), "{second}");
     }
 
@@ -280,5 +292,35 @@ mod tests {
         let chapters = (0..120).map(|i| chapter(Some(&format!("Part {i}")), &long("Text."))).collect();
         let notes = notes("long.epub", Book { chapters, ..Default::default() });
         assert_eq!((notes[0].1.as_str(), notes[119].1.as_str()), ("001 Part 0", "120 Part 119"));
+    }
+
+    #[test]
+    fn names_that_would_break_a_link_are_changed() {
+        let chapters = vec![chapter(Some("README.md"), &long("To [two](chapter:1).")), chapter(Some("Two"), &long("Text."))];
+        let notes = notes("books/C# [2nd] | notes.epub", Book { chapters, ..Default::default() });
+        assert_eq!((notes[0].0.as_str(), notes[0].1.as_str()), ("books/C (2nd) - notes", "01 README md"));
+        assert!(notes[0].2.contains("To [[C (2nd) - notes/02 Two|two]]."), "{}", notes[0].2);
+    }
+
+    #[test]
+    fn rules_and_dates_work_on_chapters_and_the_book_names_its_author() {
+        use crate::import::rules::{Rule, Source as From, Target};
+        let rule = |source, pattern: &str, target| {
+            Rule { name: "r".into(), enabled: true, source, lines: 3, pattern: pattern.into(), target, map: vec![], strip: false }
+                .compile()
+                .unwrap()
+        };
+        let rules = [rule(From::Body, r"(whale)", Target::Tag), rule(From::Body, r"by (\w+)", Target::Author)];
+        let book = Book {
+            fields: vec![("author", "Herman Melville".into())],
+            chapters: vec![chapter(Some("Log 2019-03-04"), &long("A whale, told by Ishmael.")), chapter(Some("Two"), &long("Text."))],
+            ..Default::default()
+        };
+        let entries = entries(Path::new("moby.epub"), "epub", book, 1_700_000_000_000, &rules);
+        let first = entries[0].result.as_ref().unwrap();
+        assert!(first.body.contains("whale") && first.body.contains("tags:"), "the rule's tag: {}", first.body);
+        assert!(first.body.contains("author: Herman Melville") && !first.body.contains("author: Ishmael"), "{}", first.body);
+        assert_eq!(first.created_at, chrono::DateTime::parse_from_rfc3339("2019-03-04T00:00:00Z").unwrap().timestamp_millis());
+        assert_eq!(entries[1].result.as_ref().unwrap().created_at, 1_700_000_000_000, "the book file's time");
     }
 }

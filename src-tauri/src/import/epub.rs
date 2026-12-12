@@ -18,6 +18,13 @@ const CONTAINER: &str = "META-INF/container.xml";
 const MAX_CHAPTERS: usize = 10_000;
 /// The most one chapter file may unpack to.
 const MAX_CHAPTER_BYTES: u64 = 32 * 1024 * 1024;
+/// The most the package file or a table of contents may unpack to.
+const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
+/// Tags nested deeper than this in a chapter are not converted: the HTML converter
+/// walks the tree by recursion, and a stack overflow would close the app.
+const MAX_HTML_NESTING: usize = 200;
+/// The longest value of a frontmatter field. It is written on every chapter.
+const MAX_FIELD_CHARS: usize = 300;
 /// Encryption that only hides the embedded fonts: the text is readable.
 const FONT_OBFUSCATION: &[&str] = &["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"];
 
@@ -33,13 +40,14 @@ pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Boo
         return Err("protected (DRM)".into());
     }
     let damaged = |what: &str| format!("damaged or not an EPUB book ({what})");
-    let container = xml::read_part(zip, CONTAINER)?.ok_or_else(|| damaged("no container file"))?;
+    let container = part(zip, CONTAINER, budget)?.ok_or_else(|| damaged("no container file"))?;
     let package_path = all(&container, "rootfile")
         .iter()
         .find_map(|r| r.attr("full-path"))
         .map(decode_href)
         .ok_or_else(|| damaged("the container names no package file"))?;
-    let package = xml::read_part(zip, &package_path)?.ok_or_else(|| damaged("the package file is missing"))?;
+    let package = part(zip, &package_path, budget)?.ok_or_else(|| damaged("the package file is missing"))?;
+    drop(container);
 
     // The files of the book by their id in the package.
     let items: HashMap<&str, Item> = all(&package, "item")
@@ -55,23 +63,31 @@ pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Boo
         })
         .collect();
     let spine = first(&package, "spine").ok_or_else(|| damaged("the package has no reading order"))?;
-    let reading_order: Vec<&Item> = all(spine, "itemref")
-        .iter()
-        .filter_map(|r| items.get(r.attr("idref")?))
-        // The EPUB 3 table of contents is a page of links, not a chapter.
-        .filter(|item| item.is_text() && !item.is_nav())
-        .collect();
+    let mut reading_order: Vec<&Item> =
+        all(spine, "itemref").iter().filter_map(|r| items.get(r.attr("idref")?)).filter(|item| item.is_text()).collect();
+    // The EPUB 3 table of contents is a page of links, not a chapter, unless the book
+    // is that one page.
+    if reading_order.iter().any(|item| !item.is_nav()) {
+        reading_order.retain(|item| !item.is_nav());
+    }
     if reading_order.len() > MAX_CHAPTERS {
         return Err(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", reading_order.len()));
     }
     let index_of: HashMap<&str, usize> = reading_order.iter().enumerate().rev().map(|(i, item)| (item.path.as_str(), i)).collect();
-    let titles = contents(zip, &items, spine);
+    let titles = contents(zip, &items, spine, budget);
+    let mut names = Names::default();
 
     let mut book = Book { chapters: Vec::with_capacity(reading_order.len()), ..metadata(&package) };
     let mut unread = 0;
+    let mut leave_out = |book: &mut Book, why: String| {
+        unread += 1;
+        if unread == 1 {
+            book.warnings.push(format!("a chapter could not be read and was left out: {why}"));
+        }
+    };
     for item in &reading_order {
         let limit = MAX_CHAPTER_BYTES.min(*budget);
-        let html = match zip.read(&item.path, limit) {
+        let html = match names.read(zip, &item.path, limit) {
             Ok(bytes) => {
                 *budget -= bytes.len() as u64;
                 formats::decode(bytes).0
@@ -80,13 +96,18 @@ pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Boo
                 return Err(format!("unpacks to more than {} MB", super::archive::MAX_UNPACKED_BYTES >> 20));
             }
             Err(e) => {
-                unread += 1;
-                if unread == 1 {
-                    book.warnings.push(format!("a chapter could not be read and was left out: {e}"));
-                }
+                // What a failed read unpacked is not known: count the most it could be.
+                *budget -= limit.min(1 << 20);
+                leave_out(&mut book, e.to_string());
                 // An empty chapter keeps the numbering of the others.
                 String::new()
             }
+        };
+        let html = if nesting(&html) > MAX_HTML_NESTING {
+            leave_out(&mut book, format!("'{}' has tags nested deeper than {MAX_HTML_NESTING}", item.path));
+            String::new()
+        } else {
+            html
         };
         let markdown = links(&clean::convert(&html), &item.path, &index_of);
         book.chapters.push(Chapter { title: titles.get(item.path.as_str()).cloned(), markdown });
@@ -94,7 +115,7 @@ pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Boo
     if unread > 1 {
         book.warnings.push(format!("{unread} chapters could not be read and were left out"));
     }
-    if unread > 0 && unread == reading_order.len() {
+    if unread > 0 && unread >= reading_order.len() {
         return Err(damaged("no chapter could be read"));
     }
     Ok(book)
@@ -130,7 +151,7 @@ fn is_protected(zip: &mut Archive<impl Read + Seek>) -> bool {
     if zip.has("META-INF/rights.xml") || zip.has("META-INF/sinf.xml") {
         return true;
     }
-    match xml::read_part(zip, "META-INF/encryption.xml") {
+    match part(zip, "META-INF/encryption.xml", &mut MAX_XML_BYTES.clone()) {
         Ok(None) => false,
         Ok(Some(list)) => all(&list, "EncryptionMethod")
             .iter()
@@ -146,27 +167,98 @@ fn metadata(package: &Element) -> Book {
     let values = |name: &str| -> Vec<String> {
         all(metadata, name).iter().map(|e| e.text().split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).collect()
     };
-    let title = values("title").into_iter().next();
+    let title = values("title").into_iter().next().map(|t| cut(&t));
     let mut fields: Vec<(&'static str, String)> = Vec::new();
     let mut add = |key: &'static str, values: Vec<String>, between: &str| {
         if !values.is_empty() {
-            fields.push((key, values.join(between)));
+            fields.push((key, cut(&values.join(between))));
         }
     };
+    let first = |name: &str| values(name).into_iter().take(1).collect::<Vec<_>>();
     add("book", title.clone().into_iter().collect(), "");
     add("author", values("creator"), ", ");
+    add("contributor", values("contributor"), ", ");
     add("publisher", values("publisher"), ", ");
     add("language", values("language"), ", ");
-    add("published", values("date").into_iter().take(1).collect(), "");
-    add("identifier", values("identifier").into_iter().take(1).collect(), "");
+    add("published", first("date"), "");
+    add("identifier", first("identifier"), "");
     add("subject", values("subject"), "; ");
+    add("description", first("description"), "");
+    add("rights", first("rights"), "");
+    add("source", first("source"), "");
     Book { title, fields, ..Default::default() }
+}
+
+/// A field value of at most [`MAX_FIELD_CHARS`] characters.
+fn cut(value: &str) -> String {
+    if value.chars().count() <= MAX_FIELD_CHARS {
+        return value.to_string();
+    }
+    value.chars().take(MAX_FIELD_CHARS).collect::<String>().trim_end().to_string() + "…"
+}
+
+/// One XML part of the book as a tree, in whatever encoding it is written; `None`
+/// when the zip has no such part. Counts towards `budget`.
+fn part(zip: &mut Archive<impl Read + Seek>, name: &str, budget: &mut u64) -> Result<Option<Element>, String> {
+    let Some(bytes) = zip.read_optional(name, MAX_XML_BYTES.min(*budget)).map_err(|e| e.to_string())? else { return Ok(None) };
+    *budget -= bytes.len() as u64;
+    xml::parse(&formats::decode(bytes).0).map(Some)
+}
+
+/// The zip's files by name, for a package that spells a name in another case than
+/// the zip does, or with `\` between folders.
+#[derive(Default)]
+struct Names(Option<HashMap<String, usize>>);
+
+impl Names {
+    fn read(&mut self, zip: &mut Archive<impl Read + Seek>, name: &str, limit: u64) -> Result<Vec<u8>, zipfile::Error> {
+        match zip.read(name, limit) {
+            Err(zipfile::Error::Missing(_)) => {}
+            read => return read,
+        }
+        let names = self.0.get_or_insert_with(|| {
+            // The first of two names that differ only in case wins.
+            (0..zip.len()).rev().filter_map(|i| Some((zip.entry(i)?.name.to_lowercase(), i))).collect()
+        });
+        match names.get(&name.to_lowercase()) {
+            Some(&index) => zip.read_index(index, limit),
+            None => Err(zipfile::Error::Missing(name.to_string())),
+        }
+    }
+}
+
+/// How deep the tags of `html` are nested, counted as a browser would not: every
+/// opening tag that is not closed counts, so the result is never too low.
+fn nesting(html: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let bytes = html.as_bytes();
+    for (i, _) in html.match_indices('<') {
+        match bytes.get(i + 1) {
+            Some(b'/') => depth = depth.saturating_sub(1),
+            Some(c) if c.is_ascii_alphabetic() => {
+                let end = html[i..].find('>').map_or(html.len(), |e| i + e);
+                let name: String = html[i + 1..end].chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+                let void = matches!(name.as_str(), "br" | "hr" | "img" | "meta" | "link" | "input" | "col" | "area" | "base" | "wbr");
+                if !void && !html[..end].ends_with('/') {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+            }
+            _ => {}
+        }
+    }
+    deepest
 }
 
 /// The titles the table of contents gives, by the file each entry points at: the
 /// EPUB 3 navigation page when there is one, else the EPUB 2 `toc.ncx`. A file with
 /// several entries is known by its first.
-fn contents(zip: &mut Archive<impl Read + Seek>, items: &HashMap<&str, Item>, spine: &Element) -> HashMap<String, String> {
+fn contents(
+    zip: &mut Archive<impl Read + Seek>,
+    items: &HashMap<&str, Item>,
+    spine: &Element,
+    budget: &mut u64,
+) -> HashMap<String, String> {
     /// The entries of one table of contents: where each points, and what it is called.
     fn titles(from: &str, entries: Vec<(Option<&str>, String)>) -> HashMap<String, String> {
         let mut titles = HashMap::new();
@@ -178,8 +270,9 @@ fn contents(zip: &mut Archive<impl Read + Seek>, items: &HashMap<&str, Item>, sp
         }
         titles
     }
-    let mut read = |item: Option<&Item>| item.and_then(|item| xml::read_part(zip, &item.path).ok().flatten());
-    let nav = items.values().find(|item| item.is_nav());
+    let mut read = |item: Option<&Item>| item.and_then(|item| part(zip, &item.path, budget).ok().flatten());
+    // By path, so that a book with two picks the same one every time.
+    let nav = items.values().filter(|item| item.is_nav()).min_by_key(|item| &item.path);
     if let (Some(nav), Some(page)) = (nav, read(nav)) {
         // The first `nav` is the table of contents; landmarks and page lists follow.
         let toc = all(&page, "nav").into_iter().find(|n| n.attr("epub:type").is_none_or(|t| t.contains("toc")));
@@ -189,15 +282,22 @@ fn contents(zip: &mut Archive<impl Read + Seek>, items: &HashMap<&str, Item>, sp
             return found;
         }
     }
-    let ncx = spine.attr("toc").and_then(|id| items.get(id)).or_else(|| items.values().find(|i| i.media_type.contains("ncx")));
+    let by_type = || items.values().filter(|i| i.media_type.contains("ncx")).min_by_key(|item| &item.path);
+    let ncx = spine.attr("toc").and_then(|id| items.get(id)).or_else(by_type);
     let (Some(ncx), Some(page)) = (ncx, read(ncx)) else { return HashMap::new() };
     let points = all(&page, "navPoint");
-    let label = |point: &Element| first(point, "navLabel").map(Element::text).unwrap_or_default();
-    titles(&ncx.path, points.iter().map(|p| (first(p, "content").and_then(|c| c.attr("src")), label(p))).collect())
+    // Its own label and target, not those of the points inside it.
+    let label = |point: &Element| point.elements().find(|e| local(&e.name) == "navLabel").map(Element::text).unwrap_or_default();
+    titles(
+        &ncx.path,
+        points.iter().map(|p| (p.elements().find(|e| local(&e.name) == "content").and_then(|c| c.attr("src")), label(p))).collect(),
+    )
 }
 
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\[\]]*\]\([^()]*\)").unwrap());
-static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\[([^\[\]]*)\]\(<?([^()<>\s]*)>?(?:\s+"[^"]*")?\)"#).unwrap());
+/// A link whose words may hold one pair of brackets, as a footnote mark does: `[[1]](notes.html)`.
+static LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(<?([^()<>\s]*)>?(?:\s+"[^"]*")?\)"#).unwrap());
 static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
 
@@ -205,21 +305,33 @@ static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0
 /// written as [`chapter_link`]s, or as their words when they lead to no chapter.
 /// Links to the web stay.
 fn links(markdown: &str, from: &str, index_of: &HashMap<&str, usize>) -> String {
-    let markdown = IMAGE.replace_all(markdown, "");
-    let markdown = LINK.replace_all(&markdown, |found: &regex::Captures| {
-        let (label, target) = (&found[1], &found[2]);
-        if SCHEME.is_match(target) {
-            return found[0].to_string();
-        }
-        match index_of.get(resolve(from, target).as_str()) {
-            // A place in this same file: the words.
-            Some(_) if target.starts_with('#') => label.to_string(),
-            Some(index) => format!("[{label}]({})", chapter_link(*index)),
-            None => label.to_string(),
-        }
-    });
-    // Where an image stood.
-    BLANK_LINES.replace_all(&markdown, "\n\n").into_owned()
+    let rewrite = |text: &str| {
+        let text = IMAGE.replace_all(text, "");
+        let text = LINK.replace_all(&text, |found: &regex::Captures| {
+            let (label, target) = (&found[1], &found[2]);
+            if SCHEME.is_match(target) {
+                return found[0].to_string();
+            }
+            match index_of.get(resolve(from, target).as_str()) {
+                // A place in this same file: the words.
+                Some(_) if target.starts_with('#') => label.to_string(),
+                Some(index) => format!("[{label}]({})", chapter_link(*index)),
+                None => label.to_string(),
+            }
+        });
+        // Where an image stood.
+        BLANK_LINES.replace_all(&text, "\n\n").into_owned()
+    };
+    // Code blocks stay as they are: a book about Markdown shows links as text.
+    let mut out = String::with_capacity(markdown.len());
+    let mut code = false;
+    for piece in markdown.split_inclusive("```") {
+        let (text, fence) = piece.strip_suffix("```").map_or((piece, ""), |text| (text, "```"));
+        if code { out.push_str(text) } else { out.push_str(&rewrite(text)) }
+        out.push_str(fence);
+        code ^= !fence.is_empty();
+    }
+    out
 }
 
 /// The zip name `href` points at from the file `from`: relative to its folder,
@@ -394,11 +506,63 @@ mod tests {
     #[test]
     fn links_out_of_the_book_stay_and_images_go() {
         let index_of = HashMap::from([("t/a.html", 0), ("t/b.html", 1)]);
-        let md = "![pic](../i/p.png)\n\n\n[web](https://example.org/x) [mail](mailto:a@example.org) [b](b.html#x \"title\") [self](#top) [gone](c.html) [a](a.html)";
+        let md = "![pic](../i/p.png)\n\n\n[web](https://example.org/x) [mail](mailto:a@example.org) [b](b.html#x \"title\") [self](#top) [gone](c.html) [a](a.html) [[1]](b.html#n1)\n```\n[b](b.html) ![pic](p.png)\n```\n[b](b.html)";
         assert_eq!(
             links(md, "t/a.html", &index_of),
-            "\n\n[web](https://example.org/x) [mail](mailto:a@example.org) [b](chapter:1) self gone [a](chapter:0)"
+            "\n\n[web](https://example.org/x) [mail](mailto:a@example.org) [b](chapter:1) self gone [a](chapter:0) [[1]](chapter:1)\n```\n[b](b.html) ![pic](p.png)\n```\n[b](chapter:1)"
         );
+    }
+
+    #[test]
+    fn the_navigation_page_gives_the_titles_and_is_no_chapter() {
+        let package: &[u8] = br#"<package><manifest>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+            </manifest><spine><itemref idref="nav"/><itemref idref="a"/><itemref idref="b"/></spine></package>"#;
+        let nav: &[u8] = br##"<html><body><nav epub:type="landmarks"><a href="a.xhtml">Start</a></nav>
+            <nav epub:type="toc"><ol><li><a href="a.xhtml">One&nbsp;<i>first</i></a><ol><li><a href="a.xhtml#x">Inside</a></li></ol></li>
+            <li><a href="b.xhtml#top">Two</a></li></ol></nav></body></html>"##;
+        let book = book(&[(CONTAINER, CONTAINER_XML), ("book.opf", package), ("nav.xhtml", nav), ("a.xhtml", A), ("b.xhtml", B)]).unwrap();
+        let titles: Vec<Option<&str>> = book.chapters.iter().map(|c| c.title.as_deref()).collect();
+        assert_eq!(titles, [Some("One first"), Some("Two")]);
+        // A book that is its navigation page only keeps it.
+        let alone: &[u8] = br#"<package><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>
+            <spine><itemref idref="nav"/></spine></package>"#;
+        assert_eq!(book_len(&[(CONTAINER, CONTAINER_XML), ("book.opf", alone), ("nav.xhtml", nav)]), Ok(1));
+    }
+
+    fn book_len(entries: &[(&str, &[u8])]) -> Result<usize, String> {
+        book(entries).map(|b| b.chapters.len())
+    }
+
+    #[test]
+    fn a_point_without_a_target_does_not_take_the_one_inside_it() {
+        let package: &[u8] = br#"<package><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="a"/></spine></package>"#;
+        let ncx: &[u8] = br#"<ncx><navMap><navPoint><navLabel><text>Part I</text></navLabel>
+            <navPoint><navLabel><text>First</text></navLabel><content src="a.xhtml"/></navPoint></navPoint></navMap></ncx>"#;
+        let book = book(&[(CONTAINER, CONTAINER_XML), ("book.opf", package), ("toc.ncx", ncx), ("a.xhtml", A)]).unwrap();
+        assert_eq!(book.chapters[0].title.as_deref(), Some("First"));
+    }
+
+    #[test]
+    fn hostile_books_stay_small() {
+        // A title of a megabyte is cut before it goes on every chapter.
+        let package = format!(
+            r#"<package><metadata><dc:title>{}</dc:title><dc:subject>{}</dc:subject></metadata><manifest><item id="a" href="A.XHTML" media-type="application/xhtml+xml"/><item id="d" href="deep.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="d"/></spine></package>"#,
+            "t".repeat(1 << 20),
+            "s ".repeat(1 << 19)
+        );
+        // Tags nested 100,000 deep would overflow the converter's stack.
+        let deep = "<div>".repeat(100_000) + "text";
+        let book = book(&[(CONTAINER, CONTAINER_XML), ("book.opf", package.as_bytes()), ("a.xhtml", A), ("deep.xhtml", deep.as_bytes())]).unwrap();
+        assert!(book.fields.iter().all(|(_, value)| value.chars().count() <= MAX_FIELD_CHARS + 1), "{:?}", book.fields.iter().map(|f| f.1.len()).collect::<Vec<_>>());
+        assert_eq!(book.title.as_ref().map(|t| t.chars().count()), Some(MAX_FIELD_CHARS + 1));
+        // `A.XHTML` in the package is `a.xhtml` in the zip.
+        assert!(book.chapters[0].markdown.starts_with("# First"));
+        assert_eq!(book.chapters[1].markdown, "");
+        assert_eq!(book.warnings, ["a chapter could not be read and was left out: 'deep.xhtml' has tags nested deeper than 200"]);
+        assert_eq!(nesting("<p>a<br>b<img src='x'/></p><div><p>c</p></div>"), 2);
     }
 
     #[test]
