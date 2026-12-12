@@ -310,6 +310,7 @@ fn pdf_files_become_paragraphs() {
     // Only an owner password (no copying, no printing): it opens like any PDF.
     let p = prepare("pdf/print-only.pdf").unwrap();
     assert!(p.body.contains("The second page holds the list of repairs."), "{}", p.body);
+    assert_eq!(p.created_from, CreatedFrom::Document, "the date is encrypted too");
 }
 
 #[test]
@@ -340,14 +341,22 @@ fn pdf_files_that_cannot_be_read_say_why() {
 #[test]
 fn every_truncation_of_a_pdf_is_survived() {
     // The release build aborts on a panic: a damaged file must give an error or text.
-    for name in ["pdf/report-libreoffice.pdf", "pdf/two-columns.pdf", "pdf/scanned.pdf", "pdf/locked-rc4.pdf"] {
+    // Fewer copies of the encrypted files: deriving their keys is slow in a debug build.
+    for (name, cuts, flips) in [
+        ("pdf/report-libreoffice.pdf", 150, 400),
+        ("pdf/two-columns.pdf", 150, 400),
+        ("pdf/scanned.pdf", 150, 400),
+        ("pdf/locked.pdf", 30, 60),
+        ("pdf/locked-rc4.pdf", 30, 60),
+        ("pdf/print-only.pdf", 30, 60),
+    ] {
         let bytes = fs::read(fixture(name)).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        for end in (0..bytes.len()).step_by(bytes.len() / 150 + 1) {
+        for end in (0..bytes.len()).step_by(bytes.len() / cuts + 1) {
             fs::write(dir.path().join("cut.pdf"), &bytes[..end]).unwrap();
             let _ = import::prepare(dir.path(), Path::new("cut.pdf"), &[]);
         }
-        for at in (0..bytes.len()).step_by(bytes.len() / 400 + 1) {
+        for at in (0..bytes.len()).step_by(bytes.len() / flips + 1) {
             let mut bad = bytes.clone();
             bad[at] ^= 0x5A;
             fs::write(dir.path().join("cut.pdf"), &bad).unwrap();

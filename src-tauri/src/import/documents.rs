@@ -35,8 +35,8 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
         return ole(&ext, file, len);
     }
     if head.starts_with(formats::PDF_MAGIC) {
-        // The signature is long enough to believe behind any extension.
-        return Some(whole(file, len).and_then(pdf::convert).and_then(with_text));
+        // The same signature names a "PDF document" behind any extension since #274.
+        return Some(whole(file, len).and_then(pdf::convert));
     }
     None
 }
@@ -55,14 +55,14 @@ fn whole<R: Read + Seek>(file: &mut R, len: u64) -> Result<Vec<u8>, String> {
 /// Works file) that no reader here knows.
 fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Document, String>> {
     let claims_word = formats::is_word_binary(ext) || formats::is_zipped_document(ext);
-    if len > MAX_SOURCE_BYTES {
+    if len > MAX_SOURCE_BYTES && !claims_word {
         // Only a file that claims to be a document is reported; others are counted.
-        return claims_word.then(|| Err(source_too_large(len)));
+        return None;
     }
-    let mut bytes = Vec::with_capacity(len as usize);
-    if let Err(e) = file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)) {
-        return Some(Err(format!("could not be read: {e}")));
-    }
+    let bytes = match whole(file, len) {
+        Ok(bytes) => bytes,
+        Err(reason) => return Some(Err(reason)),
+    };
     if doc::has_stream(&bytes, "WordDocument") {
         match doc::convert(bytes) {
             Ok(document) => Some(with_text(document)),

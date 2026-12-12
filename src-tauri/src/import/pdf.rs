@@ -28,25 +28,41 @@ const JOIN_MIN_CHARS: usize = 30;
 /// short of the right margin ends a paragraph, or is a heading.
 const JOIN_MIN_SHARE: f64 = 0.75;
 
+/// Arrays and dictionaries nested deeper than this in one object are not read. The
+/// reader follows them by recursion without a limit of its own, and a stack that
+/// runs out closes the application; real files nest a few levels.
+const MAX_OBJECT_NESTING: usize = 256;
+
 /// Converts a PDF. The reader wants to own the bytes.
 pub fn convert(bytes: Vec<u8>) -> Result<Document, String> {
-    let damaged = |e: pdf_oxide::Error| format!("damaged or not a readable PDF ({})", short(&e.to_string()));
-    let pdf = PdfDocument::from_bytes(bytes).map_err(damaged)?;
-    // A PDF with only an owner password (no printing, no copying) opens with the
-    // empty user password; one that needs a password to open does not.
-    if pdf.is_encrypted() && !pdf.authenticate(b"").unwrap_or(false) {
-        return Err("password-protected".into());
+    let damaged = |why: &str| format!("damaged or not a readable PDF ({})", short(why));
+    if nesting(&bytes) > MAX_OBJECT_NESTING {
+        return Err(damaged("objects nested too deeply"));
     }
-    let page_count = pdf.page_count().map_err(damaged)?;
+    // The limit is looked at between pages: opening the file and one page are not
+    // interrupted, so it shortens a slow file and does not stop a stuck one.
     let started = Instant::now();
-    let (mut pages, mut failed, mut read) = (Vec::new(), 0usize, 0usize);
+    let pdf = PdfDocument::from_bytes(bytes).map_err(|e| damaged(&e.to_string()))?;
+    if pdf.is_encrypted() {
+        // A PDF with only an owner password (no printing, no copying) opens with the
+        // empty user password; one that needs a password to open does not.
+        match pdf.authenticate(b"") {
+            Ok(true) => {}
+            Ok(false) => return Err("password-protected".into()),
+            Err(_) => return Err("encrypted in a way that cannot be read".into()),
+        }
+    }
+    let page_count = pdf.page_count().map_err(|e| damaged(&e.to_string()))?;
+    let (mut pages, mut failed, mut tried) = (Vec::new(), 0usize, 0usize);
     let mut size = 0u64;
+    let mut out_of_time = false;
     for index in 0..page_count.min(MAX_PAGES) {
+        out_of_time = started.elapsed() > MAX_TIME;
         // More text than a note holds: the caller turns the file down, so stop here.
-        if started.elapsed() > MAX_TIME || size > MAX_TEXT_BYTES {
+        if out_of_time || size > MAX_TEXT_BYTES {
             break;
         }
-        read += 1;
+        tried += 1;
         match pdf.extract_text(index) {
             Ok(text) => {
                 let text = page_text(&text);
@@ -60,21 +76,64 @@ pub fn convert(bytes: Vec<u8>) -> Result<Document, String> {
     }
     if !pages.iter().any(|p| p.chars().any(char::is_alphanumeric)) {
         return Err(if page_count == 0 {
-            "no pages in the PDF".into()
-        } else if failed == read {
-            "damaged or not a readable PDF (no page could be read)".into()
+            damaged("no pages")
+        } else if out_of_time {
+            format!("took too long to read (no text in the first {tried} of {page_count} pages)")
+        } else if failed == tried {
+            damaged("no page could be read")
         } else {
+            // Also a PDF of empty pages or drawings, and one whose page contents are
+            // damaged: the reader gives no text for those either, without an error.
             "no text, scanned pages".into()
         });
     }
     let mut warnings = Vec::new();
-    if read < page_count {
-        warnings.push(format!("only the first {read} of {page_count} pages were read"));
+    if tried < page_count {
+        warnings.push(format!("only the first {tried} of {page_count} pages were read"));
     }
     if failed > 0 {
-        warnings.push(format!("{failed} of {read} pages could not be read and are missing"));
+        warnings.push(format!("{failed} of {tried} pages could not be read and are missing"));
     }
-    Ok(Document { markdown: pages.join("\n\n") + "\n", created_at: created(&pdf), warnings })
+    let mut markdown = pages.join("\n\n") + "\n";
+    if markdown.starts_with("---") {
+        // Not the start of frontmatter.
+        markdown.insert(0, '\\');
+    }
+    Ok(Document { markdown, created_at: created(&pdf), warnings })
+}
+
+/// The deepest nesting of arrays and dictionaries in one object, counted on the raw
+/// bytes: brackets outside stream data, starting again at every `endobj`. Brackets
+/// inside strings count too, which only makes the answer too high. Objects packed in
+/// a compressed object stream are not seen.
+fn nesting(bytes: &[u8]) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        match bytes[at] {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b'<' if rest.starts_with(b"<<") => {
+                depth += 1;
+                at += 1;
+            }
+            b'>' if rest.starts_with(b">>") => {
+                depth = depth.saturating_sub(1);
+                at += 1;
+            }
+            b'e' if rest.starts_with(b"endobj") => depth = 0,
+            b's' if rest.starts_with(b"stream\n") || rest.starts_with(b"stream\r") => {
+                // Stream data is not PDF syntax: on to its end, or to the end of the file.
+                at += rest.windows(9).position(|w| w == b"endstream").unwrap_or(rest.len());
+                continue;
+            }
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+        at += 1;
+    }
+    deepest
 }
 
 /// An error text short enough for a line in the report.
@@ -90,7 +149,8 @@ fn short(text: &str) -> String {
 fn created(pdf: &PdfDocument) -> Option<i64> {
     let info = pdf.resolve_object(pdf.trailer().as_dict()?.get("Info")?).ok()?;
     let date = pdf.resolve_object(info.as_dict()?.get("CreationDate")?).ok()?;
-    parse_pdf_date(&String::from_utf8_lossy(date.as_string()?))
+    // A date in the future is a clock that was wrong, or a field that was made up.
+    parse_pdf_date(&String::from_utf8_lossy(date.as_string()?)).filter(|&ms| ms <= crate::db::now_ms())
 }
 
 /// A PDF date, `D:20090401163925-07'00'`: everything after the year is optional.
@@ -104,7 +164,7 @@ fn parse_pdf_date(text: &str) -> Option<i64> {
         Some(part) if from + 2 <= digits => part,
         _ => default,
     };
-    let zone = match text[digits..].as_bytes() {
+    let zone = match &text.as_bytes()[digits..] {
         [sign @ (b'+' | b'-'), rest @ ..] => {
             let rest: String = rest.iter().filter(|b| b.is_ascii_digit()).map(|&b| b as char).collect();
             let (hours, minutes) = (rest.get(..2)?, rest.get(2..4).unwrap_or("00"));
@@ -138,17 +198,19 @@ fn page_text(raw: &str) -> String {
         })
         .collect();
     let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
-    for line in cleaned.lines().map(str::trim_end) {
-        match line.trim().is_empty() {
+    // Without the spaces the reader pads table rows with: indented, they would be code.
+    for line in cleaned.lines().map(str::trim) {
+        match line.is_empty() {
             true if blocks.last().is_some_and(|b| !b.is_empty()) => blocks.push(Vec::new()),
             true => {}
             false => blocks.last_mut().expect("never empty").push(line),
         }
     }
     blocks.retain(|b| !b.is_empty());
-    // A page number: the last or the first line of the page, a number and nothing else.
+    // A page number: the last or the first line of the page, up to three digits and
+    // nothing else (four would take years).
     // A table that ends in such a number loses it; a number in every note is worse.
-    let is_page_number = |line: &&str| line.trim().len() <= 4 && line.trim().parse::<u16>().is_ok();
+    let is_page_number = |line: &&str| line.len() <= 3 && line.bytes().all(|b| b.is_ascii_digit());
     if blocks.last().and_then(|b| b.last()).is_some_and(is_page_number) {
         blocks.last_mut().expect("checked").pop();
     } else if blocks.first().and_then(|b| b.first()).is_some_and(is_page_number) {
@@ -227,6 +289,25 @@ mod tests {
         assert_eq!(parse_pdf_date("D:2004131"), None);
         assert_eq!(parse_pdf_date("last Tuesday"), None);
         assert_eq!(parse_pdf_date(""), None);
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_before_the_reader_sees_it() {
+        assert_eq!(nesting(b"1 0 obj << /Kids [ << /A [1 2] >> ] >> endobj 2 0 obj [ [ ] ] endobj"), 4);
+        assert_eq!(nesting(b"1 0 obj << >> stream\n[[[[[[[[\nendstream endobj [[ ]"), 2);
+        assert_eq!(nesting(b"]] >> [[["), 3);
+        // 100,000 arrays in each other overflow the reader's stack (seen in the spike).
+        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /X ".to_vec();
+        pdf.extend(std::iter::repeat_n(b'[', 100_000));
+        pdf.extend(std::iter::repeat_n(b']', 100_000));
+        pdf.extend(b" >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        assert_eq!(convert(pdf).unwrap_err(), "damaged or not a readable PDF (objects nested too deeply)");
+    }
+
+    #[test]
+    fn a_first_line_of_dashes_is_not_frontmatter() {
+        assert_eq!(page_text("   padded row\n1999\n"), "padded row\n1999", "a year is not a page number");
+        assert_eq!(page_text("text\n+12"), "text\n+12");
     }
 
     #[test]
