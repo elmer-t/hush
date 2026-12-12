@@ -52,9 +52,9 @@ const NEVER_OPENED: &[&str] = &[
 const DOCUMENT: &[&str] =
     &["doc", "dot", "wbk", "wrd", "wps", "wpd", "wri", "pdf", "docx", "dotx", "docm", "odt", "ott"];
 
-const PDF_MAGIC: &[u8] = b"%PDF";
-const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
-const OLE_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+pub const PDF_MAGIC: &[u8] = b"%PDF";
+pub const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+pub const OLE_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 const WORDPERFECT_MAGIC: &[u8] = b"\xFFWPC";
 const WRITE_MAGIC: [&[u8]; 2] = [&[0x31, 0xBE, 0, 0], &[0x32, 0xBE, 0, 0]];
 const WORD2_MAGIC: &[u8] = &[0xDB, 0xA5];
@@ -97,6 +97,11 @@ pub fn detect(path: &Path) -> std::io::Result<Option<Format>> {
 /// Whether the extension is a format that is never text, so the file needn't be opened.
 pub fn never_text(path: &Path) -> bool {
     NEVER_OPENED.contains(&extension(path).as_str())
+}
+
+/// Whether the extension is one of a document that is a zip inside (`.docx`, `.odt`).
+pub fn is_zipped_document(ext: &str) -> bool {
+    matches!(ext, "docx" | "dotx" | "docm" | "odt" | "ott")
 }
 
 /// Whether the extension is a system or code file: left out without being opened.

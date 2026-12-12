@@ -14,9 +14,15 @@
 
 pub mod clean;
 mod dates;
+mod document;
+mod documents;
+mod docx;
 pub mod formats;
+mod odt;
 mod rtf;
 pub mod rules;
+mod xml;
+mod zipfile;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -103,6 +109,9 @@ pub enum PrepareError {
     UnsupportedDocument(String),
     #[error("too large to import as text ({:.1} MB)", *.0 as f64 / 1_048_576.0)]
     TooLarge(u64),
+    /// A document a reader knows but could not read: damaged, password-protected, ….
+    #[error("{0}")]
+    Unreadable(String),
 }
 
 /// Where a note's creation date came from, in order of precedence.
@@ -111,6 +120,8 @@ pub enum CreatedFrom {
     Rule,
     Frontmatter,
     FileName,
+    /// The creation date a document (Word, OpenDocument, …) carries inside.
+    Document,
     Modified,
 }
 
@@ -258,6 +269,14 @@ fn is_page_assets(dir: &str, siblings: &HashSet<String>) -> bool {
     ["html", "htm", "xhtml", "shtml"].iter().any(|ext| siblings.contains(&format!("{page}.{ext}")))
 }
 
+/// What a file holds, read and ready to become a note.
+enum Source {
+    /// Text in a format the importer cleans or converts itself. `original` is decoded.
+    Text { format: Format, original: String, warnings: Vec<String> },
+    /// A document a reader converted to Markdown.
+    Document(document::Document),
+}
+
 /// Reads and converts one file. Pure apart from reading the file.
 pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepared, PrepareError> {
     if formats::never_text(rel) {
@@ -270,27 +289,50 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     // document extension is not read whole just to be turned down.
     let mut bytes = Vec::with_capacity(formats::SNIFF_BYTES);
     (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
-    let Some(format) = formats::sniff(rel, &bytes) else {
-        return Err(match formats::document_kind(rel, &bytes) {
-            Some(kind) => PrepareError::UnsupportedDocument(kind),
-            None => PrepareError::Unsupported,
-        });
+    let source = match formats::sniff(rel, &bytes) {
+        Some(format) => {
+            if meta.len() > MAX_TEXT_BYTES {
+                return Err(PrepareError::TooLarge(meta.len()));
+            }
+            bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
+            file.read_to_end(&mut bytes)?;
+            let (original, encoding_warning) = formats::decode(bytes);
+            Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
+        }
+        None => match documents::convert(rel, &bytes, &mut file, meta.len()) {
+            Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
+                return Err(PrepareError::TooLarge(document.markdown.len() as u64));
+            }
+            Some(Ok(document)) => Source::Document(document),
+            Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
+            None => {
+                return Err(match formats::document_kind(rel, &bytes) {
+                    Some(kind) => PrepareError::UnsupportedDocument(kind),
+                    None => PrepareError::Unsupported,
+                });
+            }
+        },
     };
-    if meta.len() > MAX_TEXT_BYTES {
-        return Err(PrepareError::TooLarge(meta.len()));
-    }
-    bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
-    file.read_to_end(&mut bytes)?;
     drop(file);
     let modified = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or_else(db::now_ms, |d| d.as_millis() as i64);
-    let (original, encoding_warning) = formats::decode(bytes);
-    let mut warnings: Vec<String> = encoding_warning.into_iter().collect();
-    let text = to_text(format, &original, &mut warnings);
-    let has_frontmatter = matches!(format, Format::Markdown | Format::Text);
+    Ok(finish(rel, modified, rules, source))
+}
+
+/// The note for a file that was read: title, folder, rules, frontmatter and dates.
+fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> Prepared {
+    let (format, original, text, mut warnings, document_created) = match source {
+        Source::Text { format, original, mut warnings } => {
+            let text = to_text(format, &original, &mut warnings);
+            (Some(format), original, text, warnings, None)
+        }
+        // There is no text "before": the source is not text.
+        Source::Document(d) => (None, String::new(), d.markdown, d.warnings, d.created_at),
+    };
+    let has_frontmatter = matches!(format, Some(Format::Markdown | Format::Text));
 
     let path = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let folder = markdown::normalize_folder(&rel.parent().map(|p| p.to_string_lossy()).unwrap_or_default());
@@ -310,18 +352,20 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
 
     let title = sanitize_title(if found.file_name.is_empty() { &stem } else { &found.file_name }, &mut warnings);
     let content = match format {
-        Format::Code(lang) => formats::fenced(&found.content, lang),
-        _ => {
+        Some(Format::Code(lang)) => formats::fenced(&found.content, lang),
+        Some(_) => {
             let (content, clean_warnings) = clean::clean(&found.content);
             warnings.extend(clean_warnings);
             content
         }
+        // A reader wrote this Markdown: there is no HTML to drop or wrapping to undo.
+        None => found.content.clone(),
     };
 
     let (body, parsed) = with_found_fields(&text[..content_start], &content, &found, &folder);
-    let (created_at, created_from) = created_date(&found, &parsed, &stem, modified);
+    let (created_at, created_from) = created_date(&found, &parsed, &stem, document_created, modified);
 
-    Ok(Prepared {
+    Prepared {
         path,
         folder,
         title,
@@ -332,7 +376,7 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
         warnings,
         original,
         extension: formats::extension(rel),
-    })
+    }
 }
 
 /// The text of a decoded file: Markdown, text and code as they are; HTML and RTF converted.
@@ -389,14 +433,22 @@ fn with_found_fields(frontmatter: &str, content: &str, found: &rules::RuleOutput
 }
 
 /// When the note was created: the rules, else the frontmatter, else a date in the file
-/// name, else the file's modified time.
-fn created_date(found: &rules::RuleOutput, parsed: &markdown::Parsed, stem: &str, modified: i64) -> (i64, CreatedFrom) {
+/// name, else the date a document carries inside, else the file's modified time.
+fn created_date(
+    found: &rules::RuleOutput,
+    parsed: &markdown::Parsed,
+    stem: &str,
+    document: Option<i64>,
+    modified: i64,
+) -> (i64, CreatedFrom) {
     if let Some(ms) = found.created_at {
         (ms, CreatedFrom::Rule)
     } else if let Some(ms) = parsed.created_at {
         (ms, CreatedFrom::Frontmatter)
     } else if let Some(ms) = dates::date_in_name(stem) {
         (ms, CreatedFrom::FileName)
+    } else if let Some(ms) = document {
+        (ms, CreatedFrom::Document)
     } else {
         (modified, CreatedFrom::Modified)
     }
@@ -995,13 +1047,14 @@ mod tests {
         let parsed = |body: &str| markdown::parse(body);
         let dated = parsed("---\ncreated: 2020-05-06\n---\nx");
         let plain = parsed("x");
-        let (ms, from) = created_date(&found(Some(7)), &dated, "2019-01-02 note", 9);
+        let (ms, from) = created_date(&found(Some(7)), &dated, "2019-01-02 note", Some(8), 9);
         assert_eq!((ms, from), (7, CreatedFrom::Rule));
-        let (ms, from) = created_date(&found(None), &dated, "2019-01-02 note", 9);
+        let (ms, from) = created_date(&found(None), &dated, "2019-01-02 note", Some(8), 9);
         assert_eq!((Some(ms), from), (dated.created_at, CreatedFrom::Frontmatter));
-        let (ms, from) = created_date(&found(None), &plain, "2019-01-02 note", 9);
+        let (ms, from) = created_date(&found(None), &plain, "2019-01-02 note", Some(8), 9);
         assert_eq!((Some(ms), from), (dates::date_in_name("2019-01-02 note"), CreatedFrom::FileName));
-        assert_eq!(created_date(&found(None), &plain, "note", 9), (9, CreatedFrom::Modified));
+        assert_eq!(created_date(&found(None), &plain, "note", Some(8), 9), (8, CreatedFrom::Document));
+        assert_eq!(created_date(&found(None), &plain, "note", None, 9), (9, CreatedFrom::Modified));
     }
     #[test]
     fn skipped_files_are_capped_with_unreadable_ones_kept_first() {

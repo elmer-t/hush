@@ -1,0 +1,28 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: office
+---
+# Ferry notes
+
+The ferry to **Vlieland** was *late* again. Café prices rose to €4,50 — naïve of us to expect otherwise.
+
+## What we took
+
+- Bread
+- Cheese
+- A map
+
+1. Board at nine
+2. Arrive at eleven
+
+### Timetable
+
+| Day | Departure |
+| --- | --- |
+| Monday | 09:00 |
+| Tuesday | 10:30 |
+
+Zażółć gęślą jaźń. Ελληνικά. 日本語.
