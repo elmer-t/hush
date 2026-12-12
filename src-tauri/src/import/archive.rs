@@ -60,18 +60,21 @@ fn skip(rel: &Path, reason: impl Into<String>) -> Entry {
 /// Whether the file at `rel` is read as several files: an archive, or a book.
 pub fn is_archive(rel: &Path) -> bool {
     let kind = formats::extension(rel);
-    matches!(kind.as_str(), "zip" | "gz" | "epub") || mobi::EXTENSIONS.contains(&kind.as_str())
+    matches!(kind.as_str(), "zip" | "gz" | "epub") || mobi::has_extension(rel)
 }
 
 /// The notes of a Kindle or Palm book at `rel`, whose whole file is `bytes`: a
 /// folder of chapters, or one entry when it is no book or cannot be read.
-pub fn expand_palm(rel: &Path, bytes: &[u8], modified: i64, rules: &[CompiledRule]) -> Vec<Entry> {
+pub fn expand_palm(rel: &Path, bytes: &[u8], modified: i64, rules: &[CompiledRule], unpacked: &mut u64) -> Vec<Entry> {
     let one = |result| vec![Entry { rel: rel.to_path_buf(), result }];
     match mobi::kind(bytes) {
-        // Counted by its extension, like any file that is not read.
-        mobi::Kind::Other => one(Err(PrepareError::Unsupported)),
+        // `.pdb` and `.prc` are names of other things too (debug symbols, Palm
+        // programs): counted by the extension, like any file that is not read.
+        mobi::Kind::Other if matches!(formats::extension(rel).as_str(), "pdb" | "prc") => one(Err(PrepareError::Unsupported)),
+        // The other names say Kindle book: this one is damaged.
+        mobi::Kind::Other => vec![skip(rel, "damaged or not a readable e-book (it does not start as a Kindle book does)")],
         mobi::Kind::Unread(format) => one(Err(PrepareError::UnsupportedDocument(format.into()))),
-        mobi::Kind::Mobi | mobi::Kind::PalmDoc => match mobi::read(bytes) {
+        mobi::Kind::Mobi | mobi::Kind::PalmDoc => match mobi::read_counted(bytes, unpacked) {
             Ok(book) => book::entries(rel, &formats::extension(rel), book, modified, rules),
             Err(reason) => vec![skip(rel, reason)],
         },
@@ -228,11 +231,15 @@ fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context
         return vec![Entry { rel: rel.to_path_buf(), result }];
     }
     let kind = formats::extension(rel);
-    if mobi::EXTENSIONS.contains(&kind.as_str()) {
-        let entries = expand_palm(rel, &bytes, modified, context.rules);
-        // The text of the book counts towards what the archive may unpack to.
-        let text: usize = entries.iter().filter_map(|e| e.result.as_ref().ok()).map(|p| p.body.len()).sum();
-        context.budget = context.budget.saturating_sub(text as u64);
+    if mobi::has_extension(rel) {
+        if context.budget == 0 {
+            return vec![skip(rel, too_large())];
+        }
+        // The text of the book counts towards what the archive may unpack to, also
+        // when the book is refused after unpacking.
+        let mut unpacked = 0;
+        let entries = expand_palm(rel, &bytes, modified, context.rules, &mut unpacked);
+        context.budget = context.budget.saturating_sub(unpacked);
         return entries;
     }
     // A book is no level: nothing in it is unpacked as an archive. A `.gz` is one: a
@@ -444,7 +451,21 @@ mod tests {
         );
         // A cut-off book is reported, and the rest of the archive is read.
         let lines = listed(&zip("cut.zip", &zip_of(&[("harbour.mobi", &mobi[..mobi.len() / 3]), ("note.txt", b"A note.")])));
-        assert!(lines.contains(&"cut/note.txt: note in cut".to_string()), "{lines:?}");
+        assert_eq!(lines, ["cut/harbour.mobi: !damaged or not a readable e-book (its first record is missing or cut off)", "cut/note.txt: note in cut"]);
+        // A book that is refused after unpacking has still used the allowance.
+        let mut noise = mobi[..78].to_vec();
+        noise[76..78].copy_from_slice(&2u16.to_be_bytes());
+        noise.extend([0, 0, 0, 96, 0, 0, 0, 0, 0, 0, 0, 112, 0, 0, 0, 0, 0, 0]);
+        let mut header = [0u8; 16];
+        header[1] = 1;
+        header[9] = 1;
+        noise.extend(header);
+        noise.extend((0..4000u32).map(|i| (i * 7 % 256) as u8));
+        let mut context = Context::new(&[], 0);
+        let before = context.budget;
+        let lines = listed(&expand_bytes(Path::new("noise.mobi"), noise, 0, &mut context));
+        assert_eq!(lines, ["noise.mobi: !damaged or not a readable e-book (its text does not unpack to text)"]);
+        assert_eq!(before - context.budget, 4000);
     }
 
     #[test]

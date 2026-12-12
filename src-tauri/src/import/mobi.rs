@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::bytes::Regex as BytesRegex;
 
-use super::book::{Book, Chapter, MAX_HTML_NESTING, chapter_link, cut, nesting};
+use super::book::{Book, Chapter, MAX_CHAPTERS, MAX_HTML_NESTING, chapter_link, cut, nesting, outside_code, single_blank_lines, without_images};
 use super::{clean, formats};
 
 /// The extensions these books go by. The header decides what a file is.
@@ -20,6 +20,15 @@ const MAX_BOOK_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 1 << 16;
 /// The most one phrase of a HUFF/CDIC dictionary may unpack to.
 const MAX_PHRASE_BYTES: usize = 1 << 16;
+/// The most phrases a HUFF/CDIC dictionary may have. Real ones have some ten thousands.
+const MAX_PHRASES: usize = 1 << 20;
+/// The most a label on the contents page may be long, in bytes of HTML.
+const MAX_LABEL_BYTES: usize = 4096;
+
+/// Whether `rel` has one of the [`EXTENSIONS`].
+pub fn has_extension(rel: &std::path::Path) -> bool {
+    EXTENSIONS.contains(&formats::extension(rel).as_str())
+}
 
 /// What a Palm database is, by the type and creator in its header.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,16 +58,26 @@ pub fn kind(head: &[u8]) -> Kind {
 
 /// The book in `bytes`, a whole file whose [`kind`] is [`Kind::Mobi`] or
 /// [`Kind::PalmDoc`], or why it cannot be read.
-pub fn read(bytes: &[u8]) -> Result<Book, String> {
+#[cfg(test)]
+fn read(bytes: &[u8]) -> Result<Book, String> {
+    read_counted(bytes, &mut 0)
+}
+
+/// [`read`], adding to `unpacked` the bytes of text the book unpacked to, also when
+/// it is refused after that.
+pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<Book, String> {
     let damaged = |what: &str| format!("damaged or not a readable e-book ({what})");
     let database = Database::open(bytes).ok_or_else(|| damaged("its list of records is cut off"))?;
-    let first = database.record(0).ok_or_else(|| damaged("it has no records"))?;
+    let first = database.record(0).ok_or_else(|| damaged("its first record is missing or cut off"))?;
     let header = Header::read(first).ok_or_else(|| damaged("its header is cut off"))?;
     let is_mobi = kind(bytes) == Kind::Mobi;
     if is_mobi && header.encryption != 0 {
         return Err("protected (DRM)".into());
     }
-    let text = text(&database, &header).map_err(|what| damaged(&what))?;
+    let text = text(&database, &header, unpacked).map_err(|what| match what {
+        Unreadable::TooLarge => format!("its text unpacks to more than {} MB", MAX_BOOK_BYTES >> 20),
+        Unreadable::Damaged(what) => damaged(what),
+    })?;
     // Unpacked wrongly, or encrypted without saying so: no note of noise.
     let control = text.iter().filter(|b| **b < 0x20 && !matches!(**b, b'\t' | b'\n' | b'\r' | 0x0C)).count();
     if control * 100 > text.len() {
@@ -69,12 +88,15 @@ pub fn read(bytes: &[u8]) -> Result<Book, String> {
     if !is_mobi || !header.is_mobi {
         // Plain text, a paragraph per line.
         let text = header.decode(&text).replace("\r\n", "\n");
-        let markdown = if text.contains("\n\n") { text } else { text.replace('\n', "\n\n") };
+        let markdown = single_blank_lines(&if text.contains("\n\n") { text } else { text.replace('\n', "\n\n") });
         let fields = name.iter().map(|name| ("book", cut(name))).collect();
         return Ok(Book { title: name, fields, chapters: vec![Chapter { title: None, markdown }], ..Default::default() });
     }
     let mut book = metadata(first, &header, name);
-    let chapters = if header.version >= 8 { kf8_chapters(&database, &header, &text) } else { mobi_chapters(&text) };
+    let chapters = if header.version >= 8 { kf8_chapters(&database, &text) } else { mobi_chapters(&text) };
+    if chapters.len() > MAX_CHAPTERS {
+        return Err(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", chapters.len()));
+    }
     let mut deep = 0;
     for (title, html) in chapters {
         let html = header.decode(&html);
@@ -175,32 +197,54 @@ impl Header {
     }
 }
 
-/// The text records, unpacked and joined. `Err` says what is wrong.
-fn text(database: &Database, header: &Header) -> Result<Vec<u8>, String> {
-    let mut huff = match header.compression {
-        1 | 2 => None,
-        17480 => Some(Huff::load(database, header).ok_or("its HUFF/CDIC tables cannot be read")?),
-        other => return Err(format!("compression {other} is not known")),
+/// Why the text of a book cannot be had.
+enum Unreadable {
+    /// More than [`MAX_BOOK_BYTES`].
+    TooLarge,
+    Damaged(&'static str),
+}
+
+/// How the text records are packed.
+enum Compression<'a> {
+    Stored,
+    PalmDoc,
+    Huff(Box<Huff<'a>>),
+}
+
+/// The text records, unpacked and joined. What they unpack to is added to
+/// `unpacked` record by record, so a book that fails halfway has still been counted.
+fn text(database: &Database, header: &Header, unpacked: &mut u64) -> Result<Vec<u8>, Unreadable> {
+    let mut compression = match header.compression {
+        1 => Compression::Stored,
+        2 => Compression::PalmDoc,
+        17480 => Compression::Huff(Box::new(Huff::load(database, header).ok_or(Unreadable::Damaged("its HUFF/CDIC tables cannot be read"))?)),
+        _ => return Err(Unreadable::Damaged("its compression is not known")),
     };
-    let too_large = || format!("its text unpacks to more than {} MB", MAX_BOOK_BYTES >> 20);
     if header.text_length > MAX_BOOK_BYTES {
-        return Err(too_large());
+        return Err(Unreadable::TooLarge);
     }
-    let mut text = Vec::with_capacity(header.text_length.min(MAX_BOOK_BYTES));
+    // The header's word is not taken for more than a megabyte up front.
+    let mut text = Vec::with_capacity(header.text_length.min(1 << 20));
     for index in 1..=header.text_records {
-        let record = database.record(index).ok_or("a text record is missing")?;
-        let record = &record[..record.len().saturating_sub(trailing_bytes(record, header.extra_flags))];
+        let record = database.record(index).ok_or(Unreadable::Damaged("a text record is missing"))?;
+        let record = record.get(..record.len().saturating_sub(trailing_bytes(record, header.extra_flags))).unwrap_or_default();
         let limit = (MAX_BOOK_BYTES - text.len()).min(MAX_RECORD_BYTES);
-        let unpacked = match (&mut huff, header.compression) {
-            (Some(huff), _) => huff.unpack(record, limit, 0, &mut text),
-            (None, 2) => palmdoc(record, limit, &mut text),
-            (None, _) => (record.len() <= limit).then(|| text.extend_from_slice(record)),
+        let before = text.len();
+        let done = match &mut compression {
+            Compression::Huff(huff) => huff.unpack(record, limit, 0, &mut text),
+            Compression::PalmDoc => palmdoc(record, limit, &mut text),
+            Compression::Stored => (record.len() <= limit).then(|| text.extend_from_slice(record)),
         };
-        if unpacked.is_none() {
-            return Err(if text.len() >= MAX_BOOK_BYTES - (1 << 16) { too_large() } else { "a text record cannot be unpacked".into() });
+        *unpacked += (text.len() - before) as u64;
+        if done.is_none() {
+            let full = text.len() >= MAX_BOOK_BYTES - MAX_RECORD_BYTES;
+            return Err(if full { Unreadable::TooLarge } else { Unreadable::Damaged("a text record cannot be unpacked") });
         }
     }
-    text.truncate(header.text_length.max(1).min(text.len()));
+    // A length of 0 is a header that does not say.
+    if header.text_length > 0 {
+        text.truncate(header.text_length);
+    }
     Ok(text)
 }
 
@@ -261,19 +305,32 @@ fn palmdoc(data: &[u8], limit: usize, out: &mut Vec<u8>) -> Option<()> {
 
 /// HUFF/CDIC compression, the "high compression" of Mobipocket: a Huffman code whose
 /// symbols are phrases, and the phrases are compressed with the same code.
-struct Huff {
+struct Huff<'a> {
     /// By the first byte of a code: its length, whether that is final, and the
     /// largest code of that length.
     by_first_byte: Vec<(u32, bool, u64)>,
     /// By code length, for the codes longer than a byte.
     smallest: [u64; 33],
     largest: [u64; 33],
-    /// A phrase and whether it is unpacked; `None` while it is being unpacked.
-    phrases: Vec<Option<(Vec<u8>, bool)>>,
+    phrases: Vec<Phrase<'a>>,
+    /// Bytes of unpacked phrases kept, at most [`MAX_BOOK_BYTES`].
+    kept: usize,
 }
 
-impl Huff {
-    fn load(database: &Database, header: &Header) -> Option<Self> {
+/// A phrase of the dictionary.
+enum Phrase<'a> {
+    /// Packed, as it stands in the file, where phrases may share their bytes.
+    Packed(&'a [u8]),
+    /// Plain text in the file.
+    Stored(&'a [u8]),
+    /// Unpacked once and kept.
+    Plain(Vec<u8>),
+    /// Being unpacked: a phrase that holds itself is damage.
+    Busy,
+}
+
+impl<'a> Huff<'a> {
+    fn load(database: &Database<'a>, header: &Header) -> Option<Self> {
         let huff = database.record(header.huff_record)?;
         if huff.get(..8)? != b"HUFF\x00\x00\x00\x18" {
             return None;
@@ -299,14 +356,18 @@ impl Huff {
             }
             let (total, bits) = (be32(cdic, 8)? as usize, be32(cdic, 12)?);
             let count = (1usize << bits.min(16)).min(total.saturating_sub(phrases.len()));
+            if phrases.len() + count > MAX_PHRASES {
+                return None;
+            }
             for i in 0..count {
                 let at = 16 + be16(cdic, 16 + 2 * i)? as usize;
                 let length = be16(cdic, at)?;
                 let phrase = cdic.get(at + 2..at + 2 + (length & 0x7FFF) as usize)?;
-                phrases.push(Some((phrase.to_vec(), length & 0x8000 != 0)));
+                // The high bit says the phrase is plain text as it stands.
+                phrases.push(if length & 0x8000 != 0 { Phrase::Stored(phrase) } else { Phrase::Packed(phrase) });
             }
         }
-        Some(Self { by_first_byte, smallest, largest, phrases })
+        Some(Self { by_first_byte, smallest, largest, phrases, kept: 0 })
     }
 
     /// Unpacks `data` onto `out`, at most `limit` bytes. `None` when the data is
@@ -340,17 +401,29 @@ impl Huff {
                 return Some(());
             }
             let index = (largest.checked_sub(code)? >> (32 - length)) as usize;
-            // Taken out while it is unpacked: a phrase that holds itself is damage.
-            let (phrase, unpacked) = self.phrases.get_mut(index)?.take()?;
-            let phrase = if unpacked {
-                phrase
-            } else {
-                let mut plain = Vec::new();
-                self.unpack(&phrase, MAX_PHRASE_BYTES, depth + 1, &mut plain)?;
-                plain
-            };
-            out.extend_from_slice(&phrase);
-            self.phrases[index] = Some((phrase, true));
+            match std::mem::replace(self.phrases.get_mut(index)?, Phrase::Busy) {
+                Phrase::Busy => return None,
+                Phrase::Stored(phrase) => {
+                    out.extend_from_slice(phrase);
+                    *self.phrases.get_mut(index)? = Phrase::Stored(phrase);
+                }
+                Phrase::Plain(phrase) => {
+                    out.extend_from_slice(&phrase);
+                    *self.phrases.get_mut(index)? = Phrase::Plain(phrase);
+                }
+                Phrase::Packed(packed) => {
+                    let mut plain = Vec::new();
+                    self.unpack(packed, MAX_PHRASE_BYTES, depth + 1, &mut plain)?;
+                    out.extend_from_slice(&plain);
+                    // Kept for the next time, while there is room: else unpacked again.
+                    *self.phrases.get_mut(index)? = if self.kept + plain.len() <= MAX_BOOK_BYTES {
+                        self.kept += plain.len();
+                        Phrase::Plain(plain)
+                    } else {
+                        Phrase::Packed(packed)
+                    };
+                }
+            }
             if out.len() - start > limit {
                 return None;
             }
@@ -425,7 +498,12 @@ fn mobi_chapters(text: &[u8]) -> Vec<(Option<String>, Vec<u8>)> {
     let mut titles: HashMap<usize, String> = HashMap::new();
     for entry in contents.map(|c| TOC_ENTRY.captures_iter(pieces[c])).into_iter().flatten() {
         let Some(target) = position(&entry[1]).map(chapter_at) else { continue };
-        let label = clean::convert(&String::from_utf8_lossy(&entry[2])).split_whitespace().collect::<Vec<_>>().join(" ");
+        // The converter recurses per level of tags, and a label is a few words.
+        let label = String::from_utf8_lossy(&entry[2]);
+        if label.len() > MAX_LABEL_BYTES || nesting(&label) > MAX_HTML_NESTING {
+            continue;
+        }
+        let label = clean::convert(&label).split_whitespace().collect::<Vec<_>>().join(" ");
         if !label.is_empty() && Some(target) != contents {
             titles.entry(target).or_insert(label);
         }
@@ -447,7 +525,7 @@ fn mobi_chapters(text: &[u8]) -> Vec<(Option<String>, Vec<u8>)> {
 /// files one after the other, each a skeleton followed by the pieces that belong in
 /// it. The pieces are read where they stand, after their skeleton, which keeps the
 /// text in order. Links between the files (`kindle:pos:…`) are not resolved.
-fn kf8_chapters(database: &Database, header: &Header, text: &[u8]) -> Vec<(Option<String>, Vec<u8>)> {
+fn kf8_chapters(database: &Database, text: &[u8]) -> Vec<(Option<String>, Vec<u8>)> {
     // The flows: the text first, then styles.
     let flows = be32(database.record(0).unwrap_or_default(), 192).and_then(|index| database.record(index as usize));
     let end = flows
@@ -455,7 +533,6 @@ fn kf8_chapters(database: &Database, header: &Header, text: &[u8]) -> Vec<(Optio
         .and_then(|record| be32(record, be32(record, 4)? as usize + 4))
         .map_or(text.len(), |end| (end as usize).min(text.len()));
     let text = &text[..end];
-    let _ = header;
     let mut starts: Vec<usize> = HTML_START.find_iter(text).map(|found| found.start()).collect();
     if starts.first() != Some(&0) {
         starts.insert(0, 0);
@@ -467,16 +544,12 @@ fn kf8_chapters(database: &Database, header: &Header, text: &[u8]) -> Vec<(Optio
         .collect()
 }
 
-static IMAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"!\[[^\[\]]*\]\([^()]*\)").unwrap());
 static KINDLE_LINK: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(kindle:[^()\s]*\)").unwrap());
-static BLANK_LINES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\n{3,}").unwrap());
 
 /// A chapter's Markdown without its images and without links that only a Kindle follows.
 fn tidy(markdown: &str) -> String {
-    let markdown = IMAGE.replace_all(markdown, "");
-    let markdown = KINDLE_LINK.replace_all(&markdown, "$1");
-    BLANK_LINES.replace_all(&markdown, "\n\n").into_owned()
+    outside_code(markdown, |text| single_blank_lines(&KINDLE_LINK.replace_all(&without_images(text), "$1")))
 }
 
 #[cfg(test)]
@@ -628,7 +701,7 @@ mod tests {
         let tables = "damaged or not a readable e-book (its HUFF/CDIC tables cannot be read)";
         assert_eq!(reason(&mobi(17480, &[b"xy"], 65001, set, &cut)), tables);
         assert_eq!(reason(&mobi(17480, &[b"xy"], 65001, set, &[])), tables);
-        assert_eq!(reason(&mobi(9, &[b"xy"], 65001, |_| {}, &[])), "damaged or not a readable e-book (compression 9 is not known)");
+        assert_eq!(reason(&mobi(9, &[b"xy"], 65001, |_| {}, &[])), "damaged or not a readable e-book (its compression is not known)");
     }
 
     #[test]
@@ -642,6 +715,55 @@ mod tests {
         );
         let missing = mobi(1, &[b"<p>text</p>"], 65001, |r| r[8..10].copy_from_slice(&5u16.to_be_bytes()), &[]);
         assert_eq!(read(&missing).map(|b| b.chapters.len()), Err("damaged or not a readable e-book (a text record is missing)".into()));
+    }
+
+    #[test]
+    fn crafted_books_cost_little_and_are_refused() {
+        let set = |record: &mut Vec<u8>| {
+            record[112..116].copy_from_slice(&2u32.to_be_bytes());
+            record[116..120].copy_from_slice(&4u32.to_be_bytes());
+        };
+        // A dictionary of 65,536 phrases of 32 kB each that are all the same bytes of the
+        // file: 2 GB when each is copied.
+        let mut cdic = b"CDIC\x00\x00\x00\x10".to_vec();
+        cdic.extend(u32::MAX.to_be_bytes());
+        cdic.extend(16u32.to_be_bytes());
+        cdic.extend([0x7F, 0xFF].repeat(1 << 16));
+        let mut tables = vec![huff_tables().remove(0)];
+        tables.extend([cdic.clone(), cdic.clone(), cdic.clone()]);
+        // Whatever it gives, it gives it without holding the phrases 65,536 times.
+        let _ = read(&mobi(17480, &[b"<p>xy</p>"], 65001, set, &tables));
+        // More phrases than any real dictionary has.
+        let many = |record: &mut Vec<u8>| {
+            record[112..116].copy_from_slice(&2u32.to_be_bytes());
+            record[116..120].copy_from_slice(&18u32.to_be_bytes());
+        };
+        let mut tables = vec![huff_tables().remove(0)];
+        tables.extend(std::iter::repeat_n(cdic, 17));
+        let reason = |bytes: &[u8]| read(bytes).map(|b| b.chapters.len()).unwrap_err();
+        assert_eq!(reason(&mobi(17480, &[b"xy"], 65001, many, &tables)), "damaged or not a readable e-book (its HUFF/CDIC tables cannot be read)");
+
+        // A label on the contents page with tags 2,000 deep is no title; the book is read.
+        let mut deep = b"<html><head><guide><reference type=\"toc\" filepos=0000000000 /></guide></head><body><a filepos=0000000001>".to_vec();
+        deep.extend(b"<b>".repeat(2000));
+        deep.extend(b"x</a><p>Text.</p></body></html>");
+        let book = read(&mobi(1, &[&deep], 65001, |_| {}, &[])).unwrap();
+        assert_eq!(book.chapters[0].title, None);
+
+        // More page breaks than a book has chapters.
+        let breaks = b"<mbp:pagebreak/>x".repeat(MAX_CHAPTERS + 1);
+        let records: Vec<&[u8]> = breaks.chunks(4096).collect();
+        assert_eq!(reason(&mobi(1, &records, 65001, |_| {}, &[])), format!("{} chapters in the book; up to 10000 are read", MAX_CHAPTERS + 1));
+
+        // A text length of 0 in the header cuts nothing off.
+        let unsaid = mobi(1, &[b"<p>Hello there.</p>"], 65001, |r| r[4..8].copy_from_slice(&0u32.to_be_bytes()), &[]);
+        assert_eq!(read(&unsaid).unwrap().chapters[0].markdown, "Hello there.");
+
+        // What was unpacked is counted, also when the book is refused after it.
+        let noise: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 256) as u8).collect();
+        let mut unpacked = 0;
+        assert!(read_counted(&mobi(1, &[&noise], 65001, |_| {}, &[]), &mut unpacked).is_err());
+        assert_eq!(unpacked, 4096);
     }
 
     #[test]

@@ -117,6 +117,125 @@ fn kindle_and_palm_books_import_with_their_text_title_and_author() {
     assert_eq!((again.imported, again.already_exist), (0, 14));
 }
 
+/// The notes `prepare_entries` makes of `name` in `folder`, or the reason there are none.
+fn prepared(folder: &Path, name: &str) -> Vec<Result<String, String>> {
+    let file = import::prepare_entries(folder, Path::new(name), &[]);
+    file.entries.into_iter().map(|e| e.result.map(|p| p.body).map_err(|e| e.to_string())).collect()
+}
+
+/// The words of the notes without frontmatter, markup and link targets, counted.
+fn words(notes: &[Result<String, String>]) -> std::collections::HashMap<String, usize> {
+    let target = regex::Regex::new(r"\[\[[^|\]]*\|").unwrap();
+    let mut counts = std::collections::HashMap::new();
+    for note in notes {
+        let body = note.as_ref().unwrap();
+        let text = body.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).map_or(body.as_str(), |(_, text)| text);
+        for word in target.replace_all(text, "").split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+            *counts.entry(word.to_lowercase()).or_default() += 1;
+        }
+    }
+    counts
+}
+
+#[test]
+fn every_format_holds_all_the_words_of_the_book() {
+    let epub = words(&prepared(&Path::new(FIXTURES).join("../epub"), "harbour-epub3.epub"));
+    assert!(epub.len() > 100, "the book it was made from is read");
+    for name in ["harbour.mobi", "harbour.prc", "harbour-both.mobi", "harbour.azw3", "harbour-palmdoc.pdb"] {
+        let book = words(&prepared(Path::new(FIXTURES), name));
+        let mut missing: Vec<_> = epub.iter().filter(|(word, count)| book.get(*word).copied().unwrap_or(0) < **count).map(|(word, _)| word.as_str()).collect();
+        missing.sort();
+        // PalmDoc is plain text: Calibre writes a link as its words, so the web
+        // address is gone, and so is one "Tides" that was a link's title.
+        let expected: &[&str] = if name.ends_with(".pdb") { &["example", "https", "org", "tides"] } else { &[] };
+        assert_eq!(missing, expected, "{name}");
+    }
+}
+
+#[test]
+fn damaged_and_oversized_books_are_skipped_with_a_reason() {
+    let scratch = tempfile::tempdir().unwrap();
+    let book = std::fs::read(Path::new(FIXTURES).join("harbour.mobi")).unwrap();
+    let write = |name: &str, bytes: &[u8]| std::fs::write(scratch.path().join(name), bytes).unwrap();
+    let reason = |name: &str| match prepared(scratch.path(), name).as_slice() {
+        [Err(reason)] => reason.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    let noise: Vec<u8> = (0..5000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+
+    // Not a Kindle book at all, behind a name that says so: skipped, not counted as a format.
+    let no_book = "damaged or not a readable e-book (it does not start as a Kindle book does)";
+    for name in ["noise.mobi", "noise.azw", "noise.azw3"] {
+        write(name, &noise);
+        assert_eq!(reason(name), no_book);
+    }
+    write("empty.mobi", b"");
+    assert_eq!(reason("empty.mobi"), no_book);
+    write("short.mobi", &book[..50]);
+    assert_eq!(reason("short.mobi"), no_book);
+    // `.pdb` and `.prc` are other things too: counted by the extension.
+    write("noise.pdb", &noise);
+    write("noise.prc", &noise);
+    let unsupported = import::prepare_entries(scratch.path(), Path::new("noise.pdb"), &[]);
+    assert!(matches!(unsupported.entries[0].result, Err(import::PrepareError::Unsupported)));
+    let unsupported = import::prepare_entries(scratch.path(), Path::new("noise.prc"), &[]);
+    assert!(matches!(unsupported.entries[0].result, Err(import::PrepareError::Unsupported)));
+
+    // Cut off: in the list of records, in the first record, in the text.
+    write("cut-list.mobi", &book[..100]);
+    assert_eq!(reason("cut-list.mobi"), "damaged or not a readable e-book (its list of records is cut off)");
+    let first = u32::from_be_bytes(book[78..82].try_into().unwrap()) as usize;
+    write("cut-header.mobi", &book[..first + 10]);
+    assert_eq!(reason("cut-header.mobi"), "damaged or not a readable e-book (its first record is missing or cut off)");
+    let text = u32::from_be_bytes(book[86..90].try_into().unwrap()) as usize;
+    write("cut-text.mobi", &book[..text + 10]);
+    assert_eq!(reason("cut-text.mobi"), "damaged or not a readable e-book (a text record is missing)");
+    // Noise after a good header.
+    let mut bad = book.clone();
+    bad[text..text + 3000].copy_from_slice(&noise[..3000]);
+    write("bad-text.mobi", &bad);
+    assert!(reason("bad-text.mobi").starts_with("damaged or not a readable e-book ("), "{}", reason("bad-text.mobi"));
+
+    // A header that says 70 MB of text.
+    let mut large = book.clone();
+    large[first + 4..first + 8].copy_from_slice(&(70u32 << 20).to_be_bytes());
+    write("large.mobi", &large);
+    assert_eq!(reason("large.mobi"), "its text unpacks to more than 64 MB");
+
+    // A source file over 100 MB is not read: a sparse file with a book's header.
+    let sparse = std::fs::File::create(scratch.path().join("huge.mobi")).unwrap();
+    std::io::Write::write_all(&mut &sparse, &book[..78]).unwrap();
+    sparse.set_len(101 << 20).unwrap();
+    assert_eq!(reason("huge.mobi"), "source file too large to read (101 MB; documents up to 100 MB are read)");
+    // Debug symbols of that size are not read either, and are no skipped book.
+    let symbols = std::fs::File::create(scratch.path().join("huge.pdb")).unwrap();
+    std::io::Write::write_all(&mut &symbols, b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0").unwrap();
+    symbols.set_len(101 << 20).unwrap();
+    let unsupported = import::prepare_entries(scratch.path(), Path::new("huge.pdb"), &[]);
+    assert!(matches!(unsupported.entries[0].result, Err(import::PrepareError::Unsupported)));
+
+    // A PalmDoc text of 11 MB is more than a note holds.
+    let mut palm = vec![0u8; 78];
+    palm[..4].copy_from_slice(b"Long");
+    palm[60..68].copy_from_slice(b"TEXtREAd");
+    let line = b"A line of text that is repeated many times over.\n";
+    let records: Vec<Vec<u8>> = (0..2750).map(|_| line.repeat(4096 / line.len())).collect();
+    palm[76..78].copy_from_slice(&(records.len() as u16 + 1).to_be_bytes());
+    let mut at = 78 + 8 * (records.len() + 1) + 2;
+    let mut header = vec![0u8; 16];
+    header[..2].copy_from_slice(&1u16.to_be_bytes());
+    header[8..10].copy_from_slice(&(records.len() as u16).to_be_bytes());
+    for record in std::iter::once(&header).chain(&records) {
+        palm.extend((at as u32).to_be_bytes());
+        palm.extend([0; 4]);
+        at += record.len();
+    }
+    palm.extend([0; 2]);
+    std::iter::once(&header).chain(&records).for_each(|r| palm.extend(r));
+    write("long.pdb", &palm);
+    assert!(reason("long.pdb").starts_with("too large to import as text (1"), "{}", reason("long.pdb"));
+}
+
 /// Real books, which are not in the repository: every Kindle or Palm book in the
 /// folder `HUSH_KINDLE_SAMPLES` is read, and cut and damaged copies of it are survived.
 /// `HUSH_KINDLE_SAMPLES=/books cargo test --release --test import_kindle -- --ignored --nocapture`

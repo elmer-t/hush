@@ -351,12 +351,11 @@ pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> FileE
         return one(prepare(root, rel, rules));
     }
     let opened = File::open(root.join(rel)).and_then(|file| Ok((file.metadata()?, file)));
-    let (meta, file) = match opened {
+    let (meta, mut file) = match opened {
         Ok(opened) => opened,
         Err(e) => return one(Err(e.into())),
     };
-    let (meta, mut file) = (meta, file);
-    if mobi::EXTENSIONS.contains(&formats::extension(rel).as_str()) {
+    if mobi::has_extension(rel) {
         // The header says whether this is a book: a `.pdb` of debug symbols is not read whole.
         let mut bytes = Vec::with_capacity(mobi::HEADER_BYTES);
         if let Err(e) = (&mut file).take(mobi::HEADER_BYTES as u64).read_to_end(&mut bytes) {
@@ -370,7 +369,7 @@ pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> FileE
                 return one(Err(e.into()));
             }
         }
-        let entries = archive::expand_palm(rel, &bytes, modified_ms(&meta), rules);
+        let entries = archive::expand_palm(rel, &bytes, modified_ms(&meta), rules, &mut 0);
         return FileEntries { entries, ignored: 0, page_assets: 0 };
     }
     let mut context = archive::Context::new(rules, modified_ms(&meta));

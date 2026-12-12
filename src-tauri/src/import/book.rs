@@ -76,6 +76,36 @@ pub struct Chapter {
 
 /// The Markdown link target for chapter `index` of [`Book::chapters`], for readers to
 /// write and [`entries`] to turn into a wikilink.
+/// The most chapters one book may have.
+pub const MAX_CHAPTERS: usize = 10_000;
+
+static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\[\]]*\]\([^()]*\)").unwrap());
+static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
+
+/// `text` without its images, which are not imported.
+pub fn without_images(text: &str) -> std::borrow::Cow<'_, str> {
+    IMAGE.replace_all(text, "")
+}
+
+/// `text` with at most one blank line in a row: where an image stood.
+pub fn single_blank_lines(text: &str) -> String {
+    BLANK_LINES.replace_all(text, "\n\n").into_owned()
+}
+
+/// `markdown` with `rewrite` applied to everything outside its code blocks. Those
+/// stay as they are: a book about Markdown shows links and images as text.
+pub fn outside_code(markdown: &str, rewrite: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut code = false;
+    for piece in markdown.split_inclusive("```") {
+        let (text, fence) = piece.strip_suffix("```").map_or((piece, ""), |text| (text, "```"));
+        if code { out.push_str(text) } else { out.push_str(&rewrite(text)) }
+        out.push_str(fence);
+        code ^= !fence.is_empty();
+    }
+    out
+}
+
 pub fn chapter_link(index: usize) -> String {
     format!("chapter:{index}")
 }

@@ -8,14 +8,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::book::{Book, Chapter, MAX_HTML_NESTING, chapter_link, cut, nesting};
+use super::book::{Book, Chapter, MAX_CHAPTERS, MAX_HTML_NESTING, chapter_link, cut, nesting, outside_code, single_blank_lines, without_images};
 use super::xml::{self, Element};
 use super::zipfile::{self, Archive};
 use super::{clean, formats};
 
 const CONTAINER: &str = "META-INF/container.xml";
-/// Spine items read. A spine may name the same file again and again.
-const MAX_CHAPTERS: usize = 10_000;
 /// The most one chapter file may unpack to.
 const MAX_CHAPTER_BYTES: u64 = 32 * 1024 * 1024;
 /// The most the package file or a table of contents may unpack to.
@@ -259,19 +257,17 @@ fn contents(
     )
 }
 
-static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\[\]]*\]\([^()]*\)").unwrap());
 /// A link whose words may hold one pair of brackets, as a footnote mark does: `[[1]](notes.html)`.
 static LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(<?([^()<>\s]*)>?(?:\s+"[^"]*")?\)"#).unwrap());
-static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
 
 /// The chapter's Markdown without its images, and with its links inside the book
 /// written as [`chapter_link`]s, or as their words when they lead to no chapter.
 /// Links to the web stay.
 fn links(markdown: &str, from: &str, index_of: &HashMap<&str, usize>) -> String {
-    let rewrite = |text: &str| {
-        let text = IMAGE.replace_all(text, "");
+    outside_code(markdown, |text| {
+        let text = without_images(text);
         let text = LINK.replace_all(&text, |found: &regex::Captures| {
             let (label, target) = (&found[1], &found[2]);
             if SCHEME.is_match(target) {
@@ -284,19 +280,8 @@ fn links(markdown: &str, from: &str, index_of: &HashMap<&str, usize>) -> String 
                 None => label.to_string(),
             }
         });
-        // Where an image stood.
-        BLANK_LINES.replace_all(&text, "\n\n").into_owned()
-    };
-    // Code blocks stay as they are: a book about Markdown shows links as text.
-    let mut out = String::with_capacity(markdown.len());
-    let mut code = false;
-    for piece in markdown.split_inclusive("```") {
-        let (text, fence) = piece.strip_suffix("```").map_or((piece, ""), |text| (text, "```"));
-        if code { out.push_str(text) } else { out.push_str(&rewrite(text)) }
-        out.push_str(fence);
-        code ^= !fence.is_empty();
-    }
-    out
+        single_blank_lines(&text)
+    })
 }
 
 /// The zip name `href` points at from the file `from`: relative to its folder,
