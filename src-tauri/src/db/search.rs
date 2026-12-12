@@ -99,8 +99,11 @@ pub const RANK_LIMIT: usize = 10_000;
 /// The last typed word matches word starts once it has this many characters; a shorter
 /// one matches the whole word only. The full-text index has no prefix indexes (they were
 /// more than half of it), so a word start merges the lists of every word that starts
-/// with it: affordable from three letters, too many words for one or two.
-pub const PREFIX_MIN_CHARS: usize = 3;
+/// with it before the first match comes out, and nothing can interrupt that. Three
+/// letters were too few: `the` starts about a tenth of all words of English text, and
+/// one such merge took seconds on a vault of 14 GB of notes (a search ran it up to
+/// three times). The most common four-letter starts are about a tenth of that.
+pub const PREFIX_MIN_CHARS: usize = 4;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -416,47 +419,27 @@ impl Vault {
                 Snippet::Unsure => unsure.push(id),
             }
         }
-        if !unsure.is_empty() {
+        // For a word start FTS5 would merge the lists of all its words once more, which
+        // on a large vault takes far longer than the whole search: those few notes go
+        // without a snippet.
+        if !unsure.is_empty() && !matching.ends_with('*') {
             found.extend(self.fts_snippets(matching, &unsure)?);
         }
         Ok(found)
     }
 
     /// [`Vault::snippets`] by FTS5's `snippet()`, which folds every script as the index
-    /// does.
-    ///
-    /// A query that ends in a word start is read in one pass over its matches, not a
-    /// statement per note: there is no prefix index, so each statement merges the lists
-    /// of every word that starts with it again, which for a page of 200 notes took
-    /// seconds at 50,000 notes. Whole words keep a lookup per note, which reads one
-    /// list and seeks in it.
+    /// does, for a query of whole words: a lookup per note, which reads one list and
+    /// seeks in it.
     fn fts_snippets(&self, matching: &str, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
         const SNIPPET: &str = "snippet(notes_fts, 1, char(2), char(3), '…', 16)";
         let mut found = std::collections::HashMap::new();
-        let (Some(first), Some(last)) = (ids.iter().min(), ids.iter().max()) else { return Ok(found) };
-        let mut keep = |id: i64, text: Option<String>| {
+        let mut one =
+            self.conn.prepare_cached(&format!("SELECT {SNIPPET} FROM notes_fts WHERE notes_fts MATCH ?1 AND rowid = ?2"))?;
+        for &id in ids {
+            let text: Option<String> = one.query_row(params![matching, id], |r| r.get(0)).optional()?.flatten();
             if let Some(text) = text.and_then(|t| clean_snippet(&t)) {
                 found.insert(id, text);
-            }
-        };
-        if matching.ends_with('*') {
-            let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            // The index walks its matches between the first and the last id (it seeks by
-            // rowid); the `+` keeps SQLite from asking it for each id of the list in turn.
-            let sql = format!(
-                "SELECT rowid, {SNIPPET} FROM notes_fts
-                 WHERE notes_fts MATCH ?1 AND rowid >= ?2 AND rowid <= ?3 AND +rowid IN ({list})"
-            );
-            let mut stmt = self.conn.prepare(&sql)?;
-            let mut rows = stmt.query(params![matching, first, last])?;
-            while let Some(row) = rows.next()? {
-                keep(row.get(0)?, row.get(1)?);
-            }
-        } else {
-            let mut one =
-                self.conn.prepare_cached(&format!("SELECT {SNIPPET} FROM notes_fts WHERE notes_fts MATCH ?1 AND rowid = ?2"))?;
-            for &id in ids {
-                keep(id, one.query_row(params![matching, id], |r| r.get(0)).optional()?);
             }
         }
         Ok(found)
@@ -929,22 +912,25 @@ mod tests {
     #[test]
     fn fts_query_quotes_words_and_prefixes_last() {
         assert_eq!(fts_query("  "), None);
-        assert_eq!(fts_query("foo bar").as_deref(), Some(r#""foo" "bar"*"#), "three letters start a word");
+        assert_eq!(fts_query("foo barn").as_deref(), Some(r#""foo" "barn"*"#), "four letters start a word");
+        assert_eq!(fts_query("foo bar").as_deref(), Some(r#""foo" "bar""#), "three letters are a whole word");
         assert_eq!(fts_query("foo ba").as_deref(), Some(r#""foo" "ba""#), "two letters are a whole word");
         assert_eq!(fts_query("foo b").as_deref(), Some(r#""foo" "b""#), "one letter is a whole word");
         assert_eq!(fts_query("é").as_deref(), Some(r#""é""#));
         assert_eq!(fts_query("éé").as_deref(), Some(r#""éé""#));
-        assert_eq!(fts_query("ééé").as_deref(), Some(r#""ééé"*"#), "characters are counted, not bytes");
+        assert_eq!(fts_query("ééé").as_deref(), Some(r#""ééé""#));
+        assert_eq!(fts_query("éééé").as_deref(), Some(r#""éééé"*"#), "characters are counted, not bytes");
         assert_eq!(fts_query("foo bar ").as_deref(), Some(r#""foo" "bar""#));
         // Quotes make a phrase; an unclosed one runs to the end. FTS syntax inside stays literal.
         assert_eq!(fts_query(r#""9 years""#).as_deref(), Some(r#""9 years""#), "a closed quote is finished");
-        assert_eq!(fts_query(r#""9 yea"#).as_deref(), Some(r#""9 yea"*"#));
+        assert_eq!(fts_query(r#""9 year"#).as_deref(), Some(r#""9 year"*"#));
         assert_eq!(fts_query(r#""9  years "#).as_deref(), Some(r#""9 years""#));
         assert_eq!(fts_query(r#""9 y"#).as_deref(), Some(r#""9 y""#));
-        assert_eq!(fts_query(r#""9 ye"#).as_deref(), Some(r#""9 ye""#), "the last word of the phrase counts");
+        assert_eq!(fts_query(r#""9 yea"#).as_deref(), Some(r#""9 yea""#), "the last word of the phrase counts");
         assert_eq!(fts_query(r#"old "9 years" ag"#).as_deref(), Some(r#""old" "9 years" "ag""#));
-        assert_eq!(fts_query(r#"old "9 years" ago"#).as_deref(), Some(r#""old" "9 years" "ago"*"#));
-        assert_eq!(fts_query(r#"a"b OR cd*"#).as_deref(), Some(r#""a" "b OR cd*"*"#));
+        assert_eq!(fts_query(r#"old "9 years" ago"#).as_deref(), Some(r#""old" "9 years" "ago""#));
+        assert_eq!(fts_query(r#"old "9 years" agon"#).as_deref(), Some(r#""old" "9 years" "agon"*"#));
+        assert_eq!(fts_query(r#"a"b OR cde*"#).as_deref(), Some(r#""a" "b OR cde*"*"#));
         assert_eq!(fts_query(r#"foo "" " "#).as_deref(), Some(r#""foo""#));
         assert_eq!(fts_query(r#"""#), None);
     }
@@ -954,8 +940,8 @@ mod tests {
         assert_eq!(phrase_query("9 years").as_deref(), Some(r#""9 years"*"#));
         assert_eq!(phrase_query(" 9   years ").as_deref(), Some(r#""9 years""#));
         assert_eq!(phrase_query("foo b").as_deref(), Some(r#""foo b""#));
-        assert_eq!(phrase_query("foo ba").as_deref(), Some(r#""foo ba""#), "two letters are a whole word");
-        assert_eq!(phrase_query("foo bar").as_deref(), Some(r#""foo bar"*"#));
+        assert_eq!(phrase_query("foo bar").as_deref(), Some(r#""foo bar""#), "three letters are a whole word");
+        assert_eq!(phrase_query("foo barn").as_deref(), Some(r#""foo barn"*"#));
         assert_eq!(phrase_query("years"), None);
         assert_eq!(phrase_query(r#""9 years""#), None, "quotes already ask for a phrase");
         assert_eq!(phrase_query(r#"old "9 years""#), None);
