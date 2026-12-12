@@ -11,7 +11,7 @@ use std::path::Path;
 use super::documents::MAX_SOURCE_BYTES;
 use super::rules::CompiledRule;
 use super::zipfile::{self, Archive};
-use super::{Entry, PrepareError, Tree, docx, formats, odt, prepare_from, scan_tree};
+use super::{Entry, PrepareError, Tree, book, docx, epub, formats, odt, prepare_from, scan_tree};
 
 /// Entries (files and folders) an archive on disk may hold, archives inside it included.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -57,8 +57,9 @@ fn skip(rel: &Path, reason: impl Into<String>) -> Entry {
     Entry { rel: rel.to_path_buf(), result: Err(PrepareError::Unreadable(reason.into())) }
 }
 
-fn is_archive(rel: &Path) -> bool {
-    matches!(formats::extension(rel).as_str(), "zip" | "gz")
+/// Whether the file at `rel` is read as several files: an archive, or a book.
+pub fn is_archive(rel: &Path) -> bool {
+    matches!(formats::extension(rel).as_str(), "zip" | "gz" | "epub")
 }
 
 /// The notes of a zip at `rel`: one entry per file in it, under a folder named after
@@ -79,6 +80,14 @@ pub fn expand_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut
 /// [`expand_zip`], or why the archive is refused whole.
 fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Context) -> Result<Vec<Entry>, String> {
     let mut zip = Archive::open(reader).map_err(|e| e.to_string())?;
+    if epub::is_epub(&zip) {
+        // A book, also behind a `.zip` name: a folder of its chapters.
+        let book = epub::read(&mut zip, &mut context.budget)?;
+        return Ok(book::entries(rel, "epub", book, context.modified, context.rules));
+    }
+    if formats::extension(rel) == "epub" {
+        return Err("damaged or not an EPUB book (no container file)".into());
+    }
     if docx::is_docx(&mut zip) || odt::is_odt(&mut zip) {
         let mut reader = zip.into_inner();
         let result = match reader.seek(SeekFrom::Start(0)) {
@@ -202,17 +211,20 @@ fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context
         let result = prepare_from(rel, &mut Cursor::new(bytes), len, modified, context.rules);
         return vec![Entry { rel: rel.to_path_buf(), result }];
     }
-    // A `.gz` is a level too: one that unpacks to itself would otherwise never end.
-    if context.depth >= MAX_DEPTH {
+    let kind = formats::extension(rel);
+    // A book is no level: nothing in it is unpacked as an archive. A `.gz` is one: a
+    // `.gz` that unpacks to itself would otherwise never end.
+    let level = usize::from(kind != "epub");
+    if context.depth + level > MAX_DEPTH {
         return vec![skip(rel, "an archive inside an archive inside an archive; two levels are read")];
     }
     let outer = std::mem::replace(&mut context.modified, modified);
-    context.depth += 1;
-    let entries = match formats::extension(rel).as_str() {
-        "zip" => expand_zip(rel, Cursor::new(bytes), len, context),
-        _ => expand_gz(rel, Cursor::new(bytes), context),
+    context.depth += level;
+    let entries = match kind.as_str() {
+        "gz" => expand_gz(rel, Cursor::new(bytes), context),
+        _ => expand_zip(rel, Cursor::new(bytes), len, context),
     };
-    context.depth -= 1;
+    context.depth -= level;
     context.modified = outer;
     entries
 }
@@ -360,6 +372,30 @@ mod tests {
             listed(&zip("outer.zip", &outer)),
             ["outer/docs/ferry.docx: ferry in outer/docs", "outer/docs/ferry.odt: ferry in outer/docs"]
         );
+    }
+
+    #[test]
+    fn a_book_is_a_folder_of_its_chapters_wherever_it_is() {
+        let epub = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/import/epub/lighthouse-handmade.epub")).unwrap();
+        let chapters = |folder: &str| {
+            [
+                format!("{folder}lighthouse/01 The Tower.epub: 01 The Tower in {folder}lighthouse"),
+                format!("{folder}lighthouse/02 The Keepers of the Light.epub: 02 The Keepers of the Light in {folder}lighthouse"),
+            ]
+        };
+        assert_eq!(listed(&zip("books/lighthouse.epub", &epub)), chapters("books/"));
+        // Behind a `.zip` name it is still a book, not a folder of XHTML files.
+        assert_eq!(listed(&zip("books/lighthouse.zip", &epub)), chapters("books/"));
+        // In an archive in an archive: a book is no third level.
+        let inner = zip_of(&[("lighthouse.epub", &epub)]);
+        let outer = zip_of(&[("inner.zip", &inner), ("note.txt", b"A note.")]);
+        let lines = listed(&zip("outer.zip", &outer));
+        assert_eq!(lines[..2], chapters("outer/inner/"));
+        assert_eq!(lines[2..], ["outer/note.txt: note in outer"]);
+        // An `.epub` that is some other zip is not unpacked as an archive.
+        let other = zip_of(&[("a.txt", b"alpha")]);
+        assert_eq!(listed(&zip("a.epub", &other)), ["a.epub: !damaged or not an EPUB book (no container file)"]);
+        assert!(listed(&zip("a.epub", b"MOBI, not a zip"))[0].starts_with("a.epub: !damaged or not a zip file"));
     }
 
     #[test]

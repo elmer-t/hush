@@ -14,12 +14,14 @@
 
 mod ansi;
 mod archive;
+mod book;
 pub mod clean;
 mod dates;
 mod doc;
 mod document;
 mod documents;
 mod docx;
+mod epub;
 pub mod formats;
 mod mail;
 mod odt;
@@ -341,11 +343,10 @@ impl FileEntries {
 }
 
 /// Reads and converts one file, which for an archive (`.zip`, `.gz`) gives an entry
-/// per file inside it.
+/// per file inside it, and for a book (`.epub`) one per chapter.
 pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> FileEntries {
     let one = |result| FileEntries { entries: vec![Entry { rel: rel.to_path_buf(), result }], ignored: 0, page_assets: 0 };
-    let kind = formats::extension(rel);
-    if kind != "zip" && kind != "gz" {
+    if !archive::is_archive(rel) {
         return one(prepare(root, rel, rules));
     }
     let opened = File::open(root.join(rel)).and_then(|file| Ok((file.metadata()?, file)));
@@ -355,9 +356,9 @@ pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> FileE
     };
     let mut context = archive::Context::new(rules, modified_ms(&meta));
     let file = std::io::BufReader::new(file);
-    let entries = match kind.as_str() {
-        "zip" => archive::expand_zip(rel, file, meta.len(), &mut context),
-        _ => archive::expand_gz(rel, file, &mut context),
+    let entries = match formats::extension(rel).as_str() {
+        "gz" => archive::expand_gz(rel, file, &mut context),
+        _ => archive::expand_zip(rel, file, meta.len(), &mut context),
     };
     FileEntries { entries, ignored: context.ignored, page_assets: context.page_assets }
 }

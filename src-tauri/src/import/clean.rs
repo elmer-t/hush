@@ -231,7 +231,7 @@ fn clean_block(block: &str, dropped: &mut BTreeSet<String>) -> String {
 
 /// Converts HTML to Markdown, undoing the escapes of Markdown-like text and tidying
 /// the whitespace HTML would have collapsed.
-fn convert(html: &str) -> String {
+pub(super) fn convert(html: &str) -> String {
     let md = CONVERTER.with(|c| c.convert(html)).unwrap_or_default();
     let md = ESCAPE.replace_all(&md, "$1").replace('\u{a0}', " ");
     // Twice, as matches can't overlap ("a  b  c").
