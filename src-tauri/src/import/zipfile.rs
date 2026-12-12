@@ -45,6 +45,9 @@ pub struct Entry {
     pub modified: Option<i64>,
 }
 
+/// 1980-01-02 00:00 UTC: an entry dated before it carries no time.
+const NO_TIME_BEFORE_MS: i64 = 315_619_200_000;
+
 /// A zip read from a file or from bytes in memory (`Cursor`).
 pub struct Archive<R> {
     zip: ZipArchive<R>,
@@ -68,10 +71,11 @@ impl<R: Read + Seek> Archive<R> {
         self.zip.index_for_name(name).is_some()
     }
 
-    /// The directory entry at `index`; `None` past the end or when it can't be read.
-    pub fn entry(&mut self, index: usize) -> Option<Entry> {
-        // Raw: an encrypted entry can be described without its password.
-        let file = self.zip.by_index_raw(index).ok()?;
+    /// The directory entry at `index`, without reading the file; `None` past the end
+    /// or when its name cannot be decoded.
+    pub fn entry(&self, index: usize) -> Option<Entry> {
+        let file = self.zip.by_index_data(index).ok()?;
+        // Windows tools write `\` between folders, against the format's rules.
         let name = file.name().ok()?.replace('\\', "/");
         let modified = file.last_modified().and_then(|d| {
             chrono::NaiveDate::from_ymd_opt(d.year().into(), d.month().into(), d.day().into())?
@@ -85,7 +89,8 @@ impl<R: Read + Seek> Archive<R> {
             size: file.size(),
             compressed_size: file.compressed_size(),
             encrypted: file.encrypted(),
-            modified,
+            // 1980-01-01 is what a tool writes that stores no time.
+            modified: modified.filter(|ms| *ms >= NO_TIME_BEFORE_MS),
         })
     }
 
@@ -122,13 +127,11 @@ impl<R: Read + Seek> Archive<R> {
 }
 
 /// Whether an entry name stays inside the archive when used as a path: not absolute,
-/// no drive letter, no `..` step.
+/// no drive letter in front, no `..` step. A `:` further on is part of a file name
+/// (`Re: offer.txt`).
 pub fn is_safe_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('/')
-        && !name.contains(':')
-        && !name.contains('\0')
-        && name.split('/').all(|step| step != "..")
+    let drive = matches!(name.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    !name.is_empty() && !name.starts_with('/') && !drive && !name.contains('\0') && name.split('/').all(|step| step != "..")
 }
 
 #[cfg(test)]
@@ -167,7 +170,7 @@ pub(crate) mod tests {
         assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.txt", "dir/", "dir/b.txt"]);
         assert!(entries[1].is_dir && !entries[0].is_dir && !entries[0].encrypted);
         assert_eq!(entries[2].size, 4);
-        assert!(entries[0].modified.is_some());
+        assert!(entries[0].modified.is_none(), "written without a time, which the format stores as 1980-01-01");
         assert_eq!(zip.read("a.txt", 100).unwrap(), b"alpha");
         assert_eq!(zip.read_index(2, 100).unwrap(), b"beta");
         assert_eq!(zip.read("c.txt", 100), Err(Error::Missing("c.txt".into())));
@@ -224,10 +227,10 @@ pub(crate) mod tests {
 
     #[test]
     fn unsafe_entry_names_are_recognised() {
-        for ok in ["a.txt", "dir/b.txt", "a..b/c", "..a/b"] {
+        for ok in ["a.txt", "dir/b.txt", "a..b/c", "..a/b", "Re: offer.txt", "log/12:30 notes.md", "ab:c"] {
             assert!(is_safe_name(ok), "{ok}");
         }
-        for bad in ["", "/etc/passwd", "../x", "a/../../x", "C:/x", "a/..", "a\0b"] {
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "C:/x", "c:x", "a/..", "a\0b"] {
             assert!(!is_safe_name(bad), "{bad}");
         }
     }

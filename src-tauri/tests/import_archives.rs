@@ -47,7 +47,7 @@ fn archives_import_as_folders_and_the_preview_counts_the_same() {
     assert_eq!(
         skipped,
         [
-            ("bomb.zip", "unpacks to 411 times its size; up to 200 times is read"),
+            ("bomb.zip", "unpacks to 412 times its size; up to 200 times is read"),
             ("locked.zip", "password-protected"),
             ("pictures.zip", "nothing to import among its 2 files"),
             ("traversal.zip", "an entry with an unsafe path ('../../outside.txt')"),
