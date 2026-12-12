@@ -1,0 +1,8 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: word
+---
+This is a simple file created with Word 97-SR2.

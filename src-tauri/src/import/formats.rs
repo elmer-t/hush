@@ -104,6 +104,11 @@ pub fn is_zipped_document(ext: &str) -> bool {
     matches!(ext, "docx" | "dotx" | "docm" | "odt" | "ott")
 }
 
+/// Whether the extension is one of a Word binary file (`.doc` and its relatives).
+pub fn is_word_binary(ext: &str) -> bool {
+    matches!(ext, "doc" | "dot" | "wbk" | "wrd")
+}
+
 /// Whether the extension is a system or code file: left out without being opened.
 pub fn ignored(path: &Path) -> bool {
     IGNORED.contains(&extension(path).as_str())
@@ -121,7 +126,7 @@ pub fn document_kind(path: &Path, head: &[u8]) -> Option<String> {
     } else if head.starts_with(OLE_MAGIC) {
         // The container says "Office", not which program: the extension has to.
         match ext {
-            "doc" | "dot" | "wbk" | "wrd" => "Word document",
+            e if is_word_binary(e) => "Word document",
             "wps" => "Works document",
             _ => "Office document",
         }
