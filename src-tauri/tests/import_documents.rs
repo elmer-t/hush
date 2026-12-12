@@ -1,0 +1,171 @@
+//! Importing document formats that are not text: Word, OpenDocument, ….
+//! The fixtures are described in `tests/fixtures/import/*/README.md`.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use hush_lib::import::{self, CreatedFrom, ImportReport, PrepareError, Prepared};
+use hush_lib::session::Session;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/import");
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(FIXTURES).join(name)
+}
+
+fn prepare(name: &str) -> Result<Prepared, PrepareError> {
+    import::prepare(Path::new(FIXTURES), Path::new(name), &[])
+}
+
+fn unlocked() -> (tempfile::TempDir, Session) {
+    let (dir, vault) = common::vault();
+    let session = Session::default();
+    session.unlock(vault, dir.path().join("vault.hush")).unwrap();
+    (dir, session)
+}
+
+fn run(session: &Session, source: &Path, dry_run: bool) -> ImportReport {
+    import::run(session, source, "", dry_run, &AtomicBool::new(false), |_| {}).unwrap()
+}
+
+/// A folder holding `bytes` as `name`.
+fn folder_with(files: &[(&str, &[u8])]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes) in files {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    dir
+}
+
+/// What every "Ferry notes" fixture must keep, whatever wrote it.
+fn assert_ferry_notes(body: &str, with_link: bool) {
+    for expected in [
+        "Ferry notes",
+        "The ferry to **Vlieland** was *late* again.",
+        "Café prices rose to €4,50 — naïve of us to expect otherwise.",
+        "## What we took",
+        "- Bread\n- Cheese\n",
+        "- A map\n\n1. Board at nine\n2. Arrive at eleven\n",
+        "### Timetable",
+        "| Day | Departure |\n| --- | --- |\n| Monday | 09:00 |\n| Tuesday | 10:30 |\n",
+        "Zażółć gęślą jaźń. Ελληνικά. 日本語.",
+    ] {
+        assert!(body.contains(expected), "{expected:?} missing from:\n{body}");
+    }
+    if with_link {
+        assert!(body.contains("See the [ferry site](https://example.com/ferry) for more."), "{body}");
+        assert!(body.contains("    - Old Gouda\n"), "{body}");
+        assert!(body.contains("again.[^"), "footnote mark:\n{body}");
+        assert!(body.contains("]: Forty minutes, said the skipper."), "footnote text:\n{body}");
+    }
+}
+
+#[test]
+fn word_and_opendocument_files_keep_their_structure() {
+    for (name, with_link) in [
+        ("office/ferry-libreoffice.docx", true),
+        ("office/ferry-pandoc.docx", true),
+        ("office/ferry-libreoffice.odt", true),
+        ("office/ferry-word-template.docx", false),
+    ] {
+        let p = prepare(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_ferry_notes(&p.body, with_link);
+        assert!(p.title.starts_with("ferry-"), "title from the file name: {}", p.title);
+        assert_eq!(p.folder, "office");
+        assert!(p.warnings.is_empty(), "{name}: {:?}", p.warnings);
+        insta::assert_snapshot!(name.replace(['/', '.'], "_"), p.body);
+    }
+}
+
+#[test]
+fn the_created_date_comes_from_the_document() {
+    let p = prepare("office/ferry-word-template.docx").unwrap();
+    assert_eq!(p.created_from, CreatedFrom::Document);
+    assert_eq!(chrono::DateTime::from_timestamp_millis(p.created_at).unwrap().to_rfc3339(), "2004-03-12T10:15:00+00:00");
+    // A document without one keeps the file date.
+    assert_eq!(prepare("office/empty-date.docx").unwrap().created_from, CreatedFrom::Modified);
+    assert_eq!(prepare("office/ferry-libreoffice.odt").unwrap().created_from, CreatedFrom::Document);
+}
+
+#[test]
+fn protected_and_damaged_documents_are_skipped_with_a_reason() {
+    assert_eq!(prepare("office/locked.docx").unwrap_err().to_string(), "password-protected");
+    assert_eq!(prepare("office/locked.odt").unwrap_err().to_string(), "password-protected");
+
+    let docx = fs::read(fixture("office/ferry-libreoffice.docx")).unwrap();
+    let odt = fs::read(fixture("office/ferry-libreoffice.odt")).unwrap();
+    let garbage: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let source = folder_with(&[
+        ("half.docx", &docx[..docx.len() / 2]),
+        ("half.odt", &odt[..odt.len() / 2]),
+        ("zip header then garbage.docx", &[b"PK\x03\x04".as_slice(), &garbage].concat()),
+        ("garbage.docx", &garbage),
+        ("good.docx", &docx),
+    ]);
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), true);
+    assert_eq!(report.imported, 1);
+    let skipped: Vec<(&str, &str)> = report.skipped.iter().map(|s| (s.path.as_str(), s.message.as_str())).collect();
+    assert_eq!(skipped.len(), 3, "{skipped:?}");
+    for (path, message) in &skipped {
+        assert!(message.starts_with("damaged or not a zip file"), "{path}: {message}");
+    }
+    // Not a zip at all: counted by what it is, as before.
+    assert_eq!(report.unsupported, vec![import::FormatCount { format: "unrecognised .docx document".into(), count: 1 }]);
+}
+
+#[test]
+fn every_truncation_of_a_document_is_survived() {
+    // The release build aborts on a panic: a damaged file must give an error instead.
+    for name in ["office/ferry-libreoffice.docx", "office/ferry-libreoffice.odt"] {
+        let bytes = fs::read(fixture(name)).unwrap();
+        let ext = name.rsplit('.').next().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = format!("cut.{ext}");
+        for end in (0..bytes.len()).step_by(97) {
+            fs::write(dir.path().join(&file), &bytes[..end]).unwrap();
+            let _ = import::prepare(dir.path(), Path::new(&file), &[]);
+        }
+        // And with bytes flipped inside.
+        for at in (0..bytes.len()).step_by(211) {
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x5A;
+            fs::write(dir.path().join(&file), &bad).unwrap();
+            let _ = import::prepare(dir.path(), Path::new(&file), &[]);
+        }
+    }
+}
+
+#[test]
+fn a_word_file_is_recognised_behind_another_extension() {
+    let docx = fs::read(fixture("office/ferry-libreoffice.docx")).unwrap();
+    let odt = fs::read(fixture("office/ferry-libreoffice.odt")).unwrap();
+    let source = folder_with(&[("old/named.doc", &docx), ("old/template.dotx", &docx), ("old/no extension", &odt), ("old/text.ott", &odt)]);
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), false);
+    assert_eq!((report.imported, report.skipped_count), (4, 0));
+    assert!(report.unsupported.is_empty(), "{:?}", report.unsupported);
+    session
+        .with_vault(|v| {
+            let hits = v.search(&hush_lib::db::SearchQuery { text: "skipper".into(), ..Default::default() })?;
+            let mut titles: Vec<String> = hits.into_iter().map(|h| h.note.title).collect();
+            titles.sort();
+            assert_eq!(titles, ["named", "no extension", "template", "text"]);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_document_without_text_is_skipped() {
+    let (_dir, session) = unlocked();
+    let source = folder_with(&[("pictures only.docx", &fs::read(fixture("office/empty.docx")).unwrap())]);
+    let report = run(&session, source.path(), true);
+    assert_eq!(report.imported, 0);
+    assert_eq!(report.skipped[0].message, "no text in the document");
+}

@@ -45,6 +45,8 @@ sha2 = "0.10"
 # The only HTTP client: downloads an optional model when the user clicks Download, to the
 # descriptor's pinned URL (see docs/decisions.md, Optional models). Nothing else uses it.
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.42"
 
 # GPU embedding on Windows through DirectML (#105). `download-binaries` then fetches ONNX
 # Runtime's DirectML build, and `copy-dylibs` puts DirectML.dll next to the executable;
