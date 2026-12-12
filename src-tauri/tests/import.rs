@@ -244,6 +244,10 @@ fn a_large_binary_document_is_not_read_whole() {
     let e = import::prepare(source.path(), Path::new("big.wri"), &rules).unwrap_err();
     assert_eq!(e.to_string(), "Office document: no reader for this format, and too little readable text in it to salvage");
     let e = import::prepare(source.path(), Path::new("huge.wri"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "source file too large to read (101 MB; documents up to 100 MB are read)");
+    // An OLE file behind a name that is no document's is counted on its first bytes.
+    fs::rename(source.path().join("huge.wri"), source.path().join("huge.bak")).unwrap();
+    let e = import::prepare(source.path(), Path::new("huge.bak"), &rules).unwrap_err();
     assert!(matches!(e, PrepareError::UnsupportedDocument(ref k) if k == "Office document"), "{e}");
     let e = import::prepare(source.path(), Path::new("big.doc"), &rules).unwrap_err();
     assert!(matches!(e, PrepareError::TooLarge(_)), "{e}");

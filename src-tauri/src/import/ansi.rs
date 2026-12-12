@@ -7,7 +7,16 @@ use super::MAX_TEXT_BYTES;
 use super::formats;
 
 /// Code page 437, bytes 0x80 to 0xFF.
-pub(super) const CP437_HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+const CP437_HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+
+/// A byte of code page 437 as a char.
+pub(super) fn cp437(byte: u8) -> char {
+    static HIGH: std::sync::LazyLock<Vec<char>> = std::sync::LazyLock::new(|| CP437_HIGH.chars().collect());
+    match byte {
+        0x80..=0xFF => HIGH.get((byte - 0x80) as usize).copied().unwrap_or(' '),
+        _ => byte as char,
+    }
+}
 
 /// The widest jump a "cursor forward" sequence may make.
 const MAX_FORWARD: usize = 200;

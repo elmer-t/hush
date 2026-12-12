@@ -44,12 +44,7 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
     }
     // A document format without a reader: what text it holds in the open.
     let kind = salvage::kind(&ext, head)?;
-    let salvaged = whole(file, len).and_then(|bytes| salvage::convert(kind, &ext, &bytes));
-    match salvaged {
-        // No signature and no text: counted as before, as a format that is not read.
-        Err(_) if kind == salvage::Kind::Unknown => None,
-        salvaged => Some(salvaged),
-    }
+    Some(whole(file, len).and_then(|bytes| salvage::convert(kind, &ext, &bytes)))
 }
 
 /// The whole file in memory, for a reader that wants it so.
@@ -66,7 +61,7 @@ fn whole<R: Read + Seek>(file: &mut R, len: u64) -> Result<Vec<u8>, String> {
 /// Works file) that no reader here knows.
 fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Document, String>> {
     let claims_word = formats::is_word_binary(ext) || formats::is_zipped_document(ext);
-    if len > MAX_SOURCE_BYTES && !claims_word {
+    if len > MAX_SOURCE_BYTES && !claims_word && salvage::kind(ext, formats::OLE_MAGIC).is_none() {
         // Only a file that claims to be a document is reported; others are counted.
         return None;
     }
@@ -81,7 +76,11 @@ fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Docum
             // A Word file older or stranger than the reader takes, or a Word file
             // embedded in another program's file (a Works file, a message), which is
             // not a damaged Word file.
-            Err(failure) => unread_ole(ext, file, len, claims_word.then(|| failure.reason())),
+            // The reader took the bytes: they are read again.
+            Err(failure) => match whole(file, len) {
+                Ok(bytes) => unread_ole(ext, &bytes, claims_word.then(|| failure.reason())),
+                Err(reason) => Some(Err(reason)),
+            },
         }
     } else if doc::has_stream(&bytes, "EncryptedPackage") {
         // Word encrypts a .docx with a password by wrapping it in an OLE file. Excel
@@ -91,17 +90,22 @@ fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Docum
         // Behind a Word extension this is a Word file that lost its directory, or
         // another program's file with the wrong name. Elsewhere it is not ours.
         let reason = formats::is_word_binary(ext).then(|| doc::Failure::Unreadable("no text stream".into()).reason());
-        unread_ole(ext, file, len, reason)
+        unread_ole(ext, &bytes, reason)
     }
 }
+
+/// Streams that say an OLE file is a spreadsheet, a presentation or a mail message:
+/// not a text document, whatever its name.
+const OTHER_PROGRAMS_STREAMS: &[&str] = &["Workbook", "PowerPoint Document", "__substg1.0_"];
 
 /// An OLE file that no reader takes: its text when it has a document's extension and
 /// text can be salvaged. Else `word_reason`, why the Word reader refused a file that
 /// claims to be Word's; else why nothing was salvaged; `None` for a file that is no
 /// document (a sheet, a message), which is counted.
-fn unread_ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64, word_reason: Option<String>) -> Option<Result<Document, String>> {
+fn unread_ole(ext: &str, bytes: &[u8], word_reason: Option<String>) -> Option<Result<Document, String>> {
     let salvaged = salvage::kind(ext, formats::OLE_MAGIC)
-        .map(|kind| whole(file, len).and_then(|bytes| salvage::convert(kind, ext, &bytes)));
+        .filter(|_| !OTHER_PROGRAMS_STREAMS.iter().any(|name| doc::has_stream(bytes, name)))
+        .map(|kind| salvage::convert(kind, ext, bytes));
     match (salvaged, word_reason) {
         (Some(Ok(document)), _) => Some(Ok(document)),
         (_, Some(reason)) => Some(Err(reason)),

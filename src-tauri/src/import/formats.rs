@@ -73,12 +73,6 @@ const MAGIC: &[&[u8]] = &[
 /// The signature of a Microsoft Reader book (`.lit`).
 pub const LIT_MAGIC: &[u8] = b"ITOLITLS";
 
-/// Whether `head` starts with the signature of a format that is known and is no
-/// text: a PDF, a zip, an OLE file, a picture, a program.
-pub fn is_known_binary(head: &[u8]) -> bool {
-    MAGIC.iter().any(|magic| head.starts_with(magic)) || head.starts_with(LIT_MAGIC)
-}
-
 /// How many bytes are looked at to tell text from binary.
 pub const SNIFF_BYTES: usize = 8192;
 

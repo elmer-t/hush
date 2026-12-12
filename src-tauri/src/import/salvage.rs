@@ -3,14 +3,14 @@
 //! These formats store most of their text uncompressed. The text is found, not parsed:
 //! formatting is lost and stray characters are likely, and the note says so.
 //!
-//! Nothing here trusts the file: every position is checked, and what comes out is
-//! only kept when it reads as prose ([`is_prose`]).
+//! Nothing here trusts the file: a position from the file is checked before it is
+//! used, and what comes out is only kept when it reads as prose ([`is_prose`]).
 
 use super::document::{self, Block, Document, Span};
-use super::{ansi, formats};
+use super::{MAX_TEXT_BYTES, ansi, formats};
 
 /// The extensions of document formats whose text may be salvaged.
-const EXTENSIONS: &[&str] = &["wps", "wpd", "wp", "wp5", "wp6", "wri", "wrd", "doc", "dot", "wbk"];
+const EXTENSIONS: &[&str] = &["wps", "wpd", "wri", "wrd", "doc", "dot", "wbk"];
 /// The fewest bytes of text in a row that are looked at.
 const MIN_RUN_BYTES: usize = 12;
 /// The fewest UTF-16 characters in a row that are looked at.
@@ -25,6 +25,13 @@ const MIN_LETTERS: usize = 200;
 const MIN_LETTERS_IN_PLACE: usize = 40;
 /// Of the tokens that could be words, the share (in percent) that must look like one.
 const MIN_WORD_SHARE: usize = 70;
+/// Of the words, the share (in percent) that must be of three letters or fewer, and
+/// the most letters a word may have on average: letters without a language have few
+/// short words and long ones.
+const MIN_SHORT_WORD_SHARE: usize = 10;
+const MAX_MEAN_WORD_LETTERS: usize = 8;
+/// A line up to this long that occurs again is a header or a footer, and is kept once.
+const MAX_REPEATED_LINE_CHARS: usize = 80;
 
 /// A document format that is salvaged, by the start of the file.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,8 +42,6 @@ pub enum Kind {
     Word2,
     /// A Works file or an old Word file in an OLE container.
     Ole,
-    /// A file with a document's extension and no signature that is known.
-    Unknown,
 }
 
 impl Kind {
@@ -46,16 +51,16 @@ impl Kind {
             Kind::Write => "Windows Write or Word for DOS document",
             Kind::Word2 => "Word 2 document",
             Kind::Ole if ext == "wps" => "Works document",
-            Kind::Ole if formats::is_word_binary(ext) => "old Word document",
+            Kind::Ole if formats::is_word_binary(ext) => "Word document of an old version",
             Kind::Ole => "Office document",
-            Kind::Unknown => "document in a format that is not known",
         }
     }
 }
 
 /// Which kind of salvage the file with extension `ext` that starts with `head` gets.
-/// `None` for anything that is not a document on the list: media, programs, archives
-/// and unknown files behind other extensions are never salvaged.
+/// `None` for anything else: a file is salvaged only behind a document's extension
+/// and with the signature of a document format. Media, programs, archives and files
+/// of unknown make are never searched for text, whatever their name.
 pub fn kind(ext: &str, head: &[u8]) -> Option<Kind> {
     if !EXTENSIONS.contains(&ext) {
         return None;
@@ -63,16 +68,14 @@ pub fn kind(ext: &str, head: &[u8]) -> Option<Kind> {
     if head.starts_with(formats::OLE_MAGIC) {
         Some(Kind::Ole)
     } else if head.starts_with(formats::WORDPERFECT_MAGIC) {
-        Some(Kind::WordPerfect)
+        // Byte 9 is the kind of file: 10 is a document; macros and dictionaries are not.
+        (head.get(9) == Some(&10)).then_some(Kind::WordPerfect)
     } else if formats::WRITE_MAGIC.iter().any(|magic| head.starts_with(magic)) {
         Some(Kind::Write)
     } else if head.starts_with(formats::WORD2_MAGIC) {
         Some(Kind::Word2)
-    } else if formats::is_known_binary(head) {
-        // A picture, a program or an archive with a document's name.
-        None
     } else {
-        Some(Kind::Unknown)
+        None
     }
 }
 
@@ -80,12 +83,20 @@ pub fn kind(ext: &str, head: &[u8]) -> Option<Kind> {
 pub fn convert(kind: Kind, ext: &str, bytes: &[u8]) -> Result<Document, String> {
     let lines = match kind {
         Kind::WordPerfect => wordperfect(bytes)?,
-        // The text area the header names first: outside it are fonts and styles.
-        Kind::Write => text_area(bytes, 128, le32(bytes, 14), write_is_dos(bytes)).or_else(|| prose(runs(bytes, None), MIN_LETTERS)),
-        Kind::Word2 => {
-            text_area(bytes, le32(bytes, 0x18).unwrap_or(0), le32(bytes, 0x1C), false).or_else(|| prose(runs(bytes, None), MIN_LETTERS))
+        // The text area the header names: outside it are fonts and styles.
+        Kind::Write => {
+            let dos = write_is_dos(bytes);
+            text_area(bytes, Some(128), le32(bytes, 14), dos).unwrap_or_else(|| prose(runs(bytes, Some(dos)), MIN_LETTERS))
         }
-        Kind::Ole | Kind::Unknown => prose(runs(bytes, None), MIN_LETTERS),
+        Kind::Word2 => {
+            // From `fcMin`, as long as the main text is (`ccpText`): headers and
+            // footers follow it. Without that length, up to `fcMac`.
+            let start = le32(bytes, 0x18);
+            let main = start.zip(le32(bytes, 0x34)).and_then(|(start, length)| start.checked_add(length)).filter(|end| *end > 0);
+            let end = main.filter(|end| le32(bytes, 0x1C).is_some_and(|all| *end <= all)).or(le32(bytes, 0x1C));
+            text_area(bytes, start, end, false).unwrap_or_else(|| prose(runs(bytes, Some(false)), MIN_LETTERS))
+        }
+        Kind::Ole => prose(runs(bytes, None), MIN_LETTERS),
     };
     let Some(lines) = lines else {
         return Err(format!("{}: no reader for this format, and too little readable text in it to salvage", kind.name(ext)));
@@ -98,6 +109,8 @@ pub fn convert(kind: Kind, ext: &str, bytes: &[u8]) -> Result<Document, String> 
             kind.name(ext)
         )],
         fields: vec![("import", "salvaged".into())],
+        // The mark is not a rule's to change.
+        fields_win: true,
         ..Default::default()
     })
 }
@@ -116,16 +129,12 @@ fn write_is_dos(bytes: &[u8]) -> bool {
     le16(bytes, 96) == Some(0)
 }
 
-/// The prose between `start` and `end` of the file, when the header's word on where
-/// the text is holds and prose is what is there.
-fn text_area(bytes: &[u8], start: usize, end: Option<usize>, dos: bool) -> Option<Vec<String>> {
-    let area = bytes.get(start..end?)?;
-    prose(runs(area, Some(dos)), MIN_LETTERS_IN_PLACE)
-}
-
-/// A stretch of the file that is text.
-struct Run {
-    text: String,
+/// The prose between `start` and `end` of the file. The outer `None` says the
+/// header's word on where the text is does not hold (the file is cut off or
+/// damaged); the inner one that what is there is no prose.
+fn text_area(bytes: &[u8], start: Option<usize>, end: Option<usize>, dos: bool) -> Option<Option<Vec<String>>> {
+    let area = bytes.get(start?..end?).filter(|area| !area.is_empty())?;
+    Some(prose(runs(area, Some(dos)), MIN_LETTERS_IN_PLACE))
 }
 
 /// Whether a byte is text in every 8-bit code page: printable ASCII and white space.
@@ -136,7 +145,7 @@ fn is_plain(byte: u8) -> bool {
 /// The stretches of `bytes` that are text: 8-bit (Windows-1252 or the DOS code page
 /// 437, whichever the accented letters fit; `dos` says so when the format does) and
 /// UTF-16LE.
-fn runs(bytes: &[u8], dos: Option<bool>) -> Vec<Run> {
+fn runs(bytes: &[u8], dos: Option<bool>) -> Vec<String> {
     // A byte above ASCII is text only next to a letter: an accented letter in a
     // word, a typographic quote at its edge. Random bytes are not.
     let letter = |at: usize| bytes.get(at).is_some_and(|b| b.is_ascii_alphabetic());
@@ -148,57 +157,58 @@ fn runs(bytes: &[u8], dos: Option<bool>) -> Vec<Run> {
         0x80..=0xFF => letter(at + 1) || (at > 0 && letter(at - 1)) || (at > 1 && bytes[at - 1] >= 0x80 && letter(at - 2)),
         _ => false,
     };
-    let wide = |at: usize| match (bytes.get(at), bytes.get(at + 1)) {
+    // A UTF-16 character of the first 256: its high byte is 0.
+    let latin = |at: usize| match (bytes.get(at), bytes.get(at + 1)) {
         (Some(&low), Some(0)) if is_plain(low) || low >= 0xA0 => char::from_u32(low as u32),
-        // Latin Extended-A, and the dashes and quotes of General Punctuation.
-        (Some(&low), Some(1)) => char::from_u32(0x100 + low as u32),
-        (Some(&low @ 0x10..=0x26), Some(0x20)) => char::from_u32(0x2000 + low as u32),
         _ => None,
     };
-    let mut narrow: Vec<(usize, usize)> = Vec::new();
-    let mut found: Vec<(usize, Option<String>)> = Vec::new();
+    // Inside UTF-16 text also Latin Extended-A, and the dashes and quotes of General
+    // Punctuation. Not at its start: two spaces are the bytes of U+2020.
+    let wide = |at: usize| match (bytes.get(at), bytes.get(at + 1)) {
+        (Some(&low), Some(1)) => char::from_u32(0x100 + low as u32),
+        (Some(&low @ 0x10..=0x26), Some(0x20)) => char::from_u32(0x2000 + low as u32),
+        _ => latin(at),
+    };
+    let starts_wide = |at: usize| latin(at).is_some() && latin(at + 2).is_some();
+    /// A run as it is found: UTF-16 is decoded at once, 8-bit text when the code page is known.
+    enum Found {
+        Wide(String),
+        Narrow(std::ops::Range<usize>),
+    }
+    let mut found: Vec<Found> = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         // UTF-16 first: its zero bytes would cut 8-bit text into single letters.
-        if wide(at).is_some() && wide(at + 2).is_some() {
+        if starts_wide(at) {
             let mut text = String::new();
-            let start = at;
             while let Some(c) = wide(at) {
                 text.push(c);
                 at += 2;
             }
             if text.chars().count() >= MIN_WIDE_CHARS {
-                found.push((start, Some(text)));
+                found.push(Found::Wide(text));
             }
         } else if is_text(at) {
             let start = at;
-            while at < bytes.len() && is_text(at) && !(wide(at).is_some() && wide(at + 2).is_some()) {
+            while at < bytes.len() && is_text(at) && !starts_wide(at) {
                 at += 1;
             }
             if at - start >= MIN_RUN_BYTES {
-                narrow.push((start, at));
-                found.push((start, None));
+                found.push(Found::Narrow(start..at));
             }
             at = at.max(start + 1);
         } else {
             at += 1;
         }
     }
-    let dos = dos.unwrap_or_else(|| looks_like_dos(bytes, &narrow));
-    let high: Vec<char> = ansi::CP437_HIGH.chars().collect();
-    let decode = |byte: u8| match byte {
-        0x80..=0xFF if dos => high.get((byte - 0x80) as usize).copied().unwrap_or(' '),
-        _ => formats::cp1252(byte),
-    };
-    let mut narrow = narrow.into_iter();
+    let narrow = || found.iter().filter_map(|run| if let Found::Narrow(range) = run { bytes.get(range.clone()) } else { None });
+    let dos = dos.unwrap_or_else(|| looks_like_dos(narrow()));
+    let decode = |byte: u8| if dos { ansi::cp437(byte) } else { formats::cp1252(byte) };
     found
-        .into_iter()
-        .map(|(_, text)| match text {
-            Some(text) => Run { text },
-            None => {
-                let (start, end) = narrow.next().unwrap_or((0, 0));
-                Run { text: bytes.get(start..end).unwrap_or_default().iter().map(|b| decode(*b)).collect() }
-            }
+        .iter()
+        .map(|run| match run {
+            Found::Wide(text) => text.clone(),
+            Found::Narrow(range) => bytes.get(range.clone()).unwrap_or_default().iter().map(|b| decode(*b)).collect(),
         })
         .collect()
 }
@@ -207,10 +217,9 @@ fn runs(bytes: &[u8], dos: Option<bool>) -> Vec<Run> {
 /// DOS code pages 437 and 850 (which agree on them) and not those of Windows-1252.
 /// In a word, `0x82` is `é` in DOS text and no letter in Windows text; `0xE9` is `é`
 /// in Windows text and a Greek letter in DOS text.
-fn looks_like_dos(bytes: &[u8], runs: &[(usize, usize)]) -> bool {
+fn looks_like_dos<'a>(runs: impl Iterator<Item = &'a [u8]>) -> bool {
     let (mut dos, mut windows) = (0usize, 0usize);
-    for (start, end) in runs {
-        let run = bytes.get(*start..*end).unwrap_or_default();
+    for run in runs {
         // Only runs of several words have a say: noise has letters next to high bytes too.
         if run.iter().filter(|b| **b == b' ').count() < 4 {
             continue;
@@ -260,8 +269,8 @@ fn token(raw: &str) -> Token {
     if cased && (count < 3 || letters.iter().any(vowel)) { Token::Word } else { Token::Noise }
 }
 
-/// The words and the noise among the tokens of `line`.
-fn count(line: &str) -> (usize, usize) {
+/// How many of the tokens of `line` are words and how many are noise.
+fn words_and_noise(line: &str) -> (usize, usize) {
     line.split_whitespace().fold((0, 0), |(words, noise), raw| match token(raw) {
         Token::Word => (words + 1, noise),
         Token::Noise => (words, noise + 1),
@@ -273,36 +282,51 @@ fn count(line: &str) -> (usize, usize) {
 /// little of it to be a note. A run is kept when one of its lines is a sentence;
 /// then its short lines (headings, names in a list) are kept with it. A run without
 /// one is the name of a font or a style, or bytes that happen to be letters.
-fn prose(runs: Vec<Run>, min_letters: usize) -> Option<Vec<String>> {
+fn prose(runs: Vec<String>, min_letters: usize) -> Option<Vec<String>> {
+    use std::hash::{BuildHasher, RandomState};
+    let hasher = RandomState::new();
     let mut lines: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut kept = 0usize;
     for run in runs {
+        // More than a note holds: it is refused for its size, so no need for the rest.
+        if kept as u64 > MAX_TEXT_BYTES {
+            break;
+        }
         // The bytes next to text are often printable by chance: not signs that open
         // or close a sentence, so not part of it.
         let text = run
-            .text
             .trim_start_matches(|c: char| !c.is_alphanumeric() && !"(\"'“‘„«[-•*#¿¡".contains(c))
             .trim_end_matches(|c: char| !c.is_alphanumeric() && !".!?)\"'”’»:;,]…%".contains(c));
+        // Nor is an accented letter in front of a capital.
+        let mut start = text.chars();
+        let text = match (start.next(), start.next()) {
+            (Some(first), Some(second)) if !first.is_ascii() && first.is_alphabetic() && second.is_uppercase() => &text[first.len_utf8()..],
+            _ => text,
+        };
         let run_lines: Vec<String> = text
             .split(['\n', '\r', '\u{c}'])
             .map(|line| line.replace('\u{ad}', "").split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|line| !line.is_empty())
             .collect();
         let is_sentence = |line: &String| {
-            let (words, noise) = count(line);
+            let (words, noise) = words_and_noise(line);
             words >= MIN_SENTENCE_WORDS && words * 100 >= (words + noise) * MIN_WORD_SHARE
         };
         if !run_lines.iter().any(is_sentence) {
             continue;
         }
         for line in run_lines {
-            let (words, noise) = count(&line);
+            let (words, noise) = words_and_noise(&line);
             // A line of the run that is noise itself (a field code, a file path).
             if words == 0 && noise > 0 {
                 continue;
             }
-            // The same line again is a header, a footer, or a second copy of the text.
-            if line.len() < 20 || seen.insert(line.clone()) {
+            // The same line again is a header or a footer: kept once. A short line
+            // (a salutation, a list of yes and no) and a paragraph may repeat.
+            let repeats = (20..=MAX_REPEATED_LINE_CHARS).contains(&line.chars().count());
+            if !repeats || seen.insert(hasher.hash_one(&line)) {
+                kept += line.len();
                 lines.push(line);
             }
         }
@@ -314,8 +338,17 @@ fn prose(runs: Vec<Run>, min_letters: usize) -> Option<Vec<String>> {
 /// and most of the tokens words.
 fn is_prose(lines: &[String], min_letters: usize) -> bool {
     let letters: usize = lines.iter().map(|line| line.chars().filter(|c| c.is_alphabetic()).count()).sum();
-    let (words, noise) = lines.iter().map(|line| count(line)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    letters >= min_letters && words * 100 >= (words + noise) * MIN_WORD_SHARE
+    let (words, noise) = lines.iter().map(|line| words_and_noise(line)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let word_letters = |raw: &str| raw.chars().filter(|c| c.is_alphabetic()).count();
+    let (short, long_letters) = lines
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .filter(|raw| token(raw) == Token::Word)
+        .fold((0, 0), |(short, letters), raw| (short + usize::from(word_letters(raw) <= 3), letters + word_letters(raw)));
+    letters >= min_letters
+        && words * 100 >= (words + noise) * MIN_WORD_SHARE
+        && short * 100 >= words * MIN_SHORT_WORD_SHARE
+        && long_letters <= words * MAX_MEAN_WORD_LETTERS
 }
 
 /// The text of a WordPerfect 5 or 6 document. Its text has control codes in it, of
@@ -393,10 +426,13 @@ fn wordperfect_6(body: &[u8]) -> String {
     /// The lengths of the functions 0xF0 to 0xFE, which have a fixed one.
     const FIXED: [usize; 15] = [4, 5, 3, 3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 8, 8];
     let mut text = String::new();
+    // Text that was deleted and can be brought back stands in the file, between marks.
+    let mut deleted = false;
     let mut at = 0;
     while let Some(&byte) = body.get(at) {
         at += 1;
         match byte {
+            0x00..=0xCF if deleted => {}
             0x21..=0x7E => text.push(byte as char),
             // Spaces are 0x80 in WordPerfect 6; 0x81 is a hard space.
             0x20 | 0x80 | 0x81 => text.push(' '),
@@ -411,6 +447,7 @@ fn wordperfect_6(body: &[u8]) -> String {
                     continue;
                 }
                 match byte {
+                    _ if deleted => {}
                     // The end of a line: kinds 1 to 3 are soft, the others hard.
                     0xD0 if kind <= 3 => text.push(' '),
                     0xD0 => text.push('\n'),
@@ -424,8 +461,11 @@ fn wordperfect_6(body: &[u8]) -> String {
                 if body.get(at + length - 2) != Some(&byte) {
                     continue;
                 }
-                if byte == 0xF0 {
-                    text.extend(wordperfect_char(body[at + 1], body[at]));
+                match byte {
+                    0xF0 if !deleted => text.extend(wordperfect_char(body[at + 1], body[at])),
+                    // The undo marks: kind 0 opens deleted text, kind 1 closes it.
+                    0xF1 => deleted = body[at] == 0,
+                    _ => {}
                 }
                 at += length - 1;
             }
@@ -465,15 +505,22 @@ mod tests {
         let ole = formats::OLE_MAGIC;
         assert_eq!(kind("wps", ole), Some(Kind::Ole));
         assert_eq!(kind("doc", ole), Some(Kind::Ole));
-        assert_eq!(kind("wpd", b"\xFFWPC\x10\0\0\0"), Some(Kind::WordPerfect));
-        assert_eq!(kind("doc", b"\xFFWPC\x10\0\0\0"), Some(Kind::WordPerfect), "by the signature, whatever the name");
+        let wordperfect = b"\xFFWPC\x10\0\0\0\x01\x0A\0\0";
+        assert_eq!(kind("wpd", wordperfect), Some(Kind::WordPerfect));
+        assert_eq!(kind("doc", wordperfect), Some(Kind::WordPerfect), "by the signature, whatever the name");
+        assert_eq!(kind("wpd", b"\xFFWPC\x10\0\0\0\x01\x01\0\0"), None, "a WordPerfect macro is no document");
         assert_eq!(kind("wri", b"\x31\xBE\0\0\0\xAB"), Some(Kind::Write));
         assert_eq!(kind("doc", b"\xDB\xA5\x2D\0"), Some(Kind::Word2));
-        assert_eq!(kind("wps", b"\x01\xFE and whatever Works for DOS wrote"), Some(Kind::Unknown));
+        // No signature of a document format: not searched, also when it is all text
+        // inside (a program, a sound file with lyrics, a tar of text files, a database).
+        for head in [&b"\x01\xFE and whatever Works for DOS wrote"[..], b"\x7FELF\x02\x01\x01", b"ID3\x03\0\0", b"SQLite format 3\0", b"\x1F\x8B\x08", b"BM\x36\0", PROSE.as_bytes()] {
+            assert_eq!(kind("wps", head), None, "{head:?}");
+            assert_eq!(kind("doc", head), None, "{head:?}");
+        }
         // Not a document's name: never, whatever is in it.
         for ext in ["xls", "msg", "db", "exe", "bin", "dat", "", "lit", "pdb"] {
             assert_eq!(kind(ext, ole), None, "{ext}");
-            assert_eq!(kind(ext, b"\xFFWPC\x10\0\0\0"), None, "{ext}");
+            assert_eq!(kind(ext, wordperfect), None, "{ext}");
             assert_eq!(kind(ext, PROSE.as_bytes()), None, "{ext}");
         }
         // A document's name on a picture, a program, an archive, a PDF, a Reader book.
@@ -533,10 +580,9 @@ mod tests {
             coded.extend(b"TWFuIGlzIGRpc3Rpbmd1aXNoZWQ sIG5vdCBvbmx5IGJ5 IGhpcyByZWFzb24 sIGJ1dCBieSB0aGlz 0x3F2A 77 81 93 00FF\r\n");
         }
         assert_eq!(refused(Kind::Ole, &coded), reason);
-        assert_eq!(
-            convert(Kind::Unknown, "doc", &noise(5000)).unwrap_err(),
-            "document in a format that is not known: no reader for this format, and too little readable text in it to salvage"
-        );
+        // Letters without a language: no short words, or words too long.
+        let letters: Vec<u8> = noise(60_000).iter().map(|b| b"abcdefghijklmnopqrstuvwxyz   "[(*b % 29) as usize]).collect();
+        assert_eq!(refused(Kind::Ole, &[formats::OLE_MAGIC, &letters].concat()), reason);
         // The fixtures that are no documents, should the signature check ever let them through.
         for name in ["picture.wps", "program.wps"] {
             assert_eq!(kind("wps", &fixture(name)), None, "{name}");
@@ -570,8 +616,47 @@ mod tests {
         let mut lost = write_file(PROSE.as_bytes(), 3);
         lost[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(convert(Kind::Write, "wri", &lost).unwrap().markdown.starts_with("The harbour office opens"));
-        // Too short to be a note, even where the header says the text is.
+        // Too short to be a note where the header says the text is: the names of the
+        // fonts behind it are not searched instead.
         assert!(convert(Kind::Write, "wri", &write_file(b"Hello there.\r\n", 3)).is_err());
+        // A Word for DOS file whose header points nowhere is still code page 437.
+        let mut lost = write_file(&b"De re\x89le zee\x89n zijn ge\x8Bnd op het caf\x82 van Zo\x89 en de pont vertrekt om negen uur van de kade.\r\nDe havenmeester tekent de papieren voor het vertrek van het schip.\r\n".repeat(2), 0);
+        lost[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(convert(Kind::Write, "doc", &lost).unwrap().markdown.starts_with("De reële zeeën zijn geïnd op het café van Zoë"));
+    }
+
+    #[test]
+    fn spaces_in_a_row_are_spaces() {
+        // Two spaces are the bytes of a UTF-16 dagger: they must not be read as one.
+        let text = |text: &[u8]| convert(Kind::Write, "wri", &write_file(text, 3)).unwrap().markdown;
+        assert_eq!(
+            text(b"Dear Jan,\r\n    The harbour office opens at seven and the ferry leaves at nine.\r\nYours, Zoe\r\n"),
+            "Dear Jan,\n\nThe harbour office opens at seven and the ferry leaves at nine.\n\nYours, Zoe\n"
+        );
+        assert_eq!(
+            text(b"Name            Ship            Berth\r\nThe harbour office opens at seven and the ferry leaves at nine.\r\n"),
+            "Name Ship Berth\n\nThe harbour office opens at seven and the ferry leaves at nine.\n"
+        );
+        assert_eq!(
+            text(b"The harbour office opens at seven.    The ferry leaves at nine.            Yours, Zoe\r\n"),
+            "The harbour office opens at seven. The ferry leaves at nine. Yours, Zoe\n"
+        );
+    }
+
+    #[test]
+    fn repeated_headers_are_kept_once_and_repeated_text_is_kept() {
+        let page = b"Harbour office - annual report\r\nThe ferry was late again on the first day of the month, as it was the month before, and the passengers waited on the quay until the tide had turned.\r\nYes\r\n";
+        let document = convert(Kind::Write, "wri", &write_file(&page.repeat(3), 3)).unwrap();
+        assert_eq!(document.markdown.matches("Harbour office - annual report").count(), 1);
+        assert_eq!(document.markdown.matches("The ferry was late again").count(), 3);
+        assert_eq!(document.markdown.matches("Yes\n").count(), 3);
+        assert!(document.fields_win, "an import rule does not change the mark");
+        // A stray accented letter in front of the text is not part of it.
+        let mut file = formats::OLE_MAGIC.to_vec();
+        file.extend(b"\0\0\xE1");
+        file.extend(PROSE.as_bytes());
+        file.push(0);
+        assert!(convert(Kind::Ole, "wps", &file).unwrap().markdown.starts_with("The harbour office opens"));
     }
 
     #[test]
@@ -612,6 +697,10 @@ mod tests {
         body.extend(b"\xF2\x0C\xF2Yours,\x80Jan\xF3\x0C\xF3\xD0\x04\x08\x00\x00\x08\x00\xD0");
         let document = convert(Kind::WordPerfect, "wpd", &file(2, &body)).unwrap();
         assert_eq!(document.markdown, "The café opens at seven and the ferry doesn't wait.\n\nYours, Jan\n");
+        // Deleted text that WordPerfect keeps for undo is not text.
+        let body = b"The\x80ferry\x80leaves\x80at\x80nine\x80from\x80the\x80north\x80quay.\xF1\x00\x7F\x02\xF1this\x80was\x80deleted.\xF1\x01\x80\x02\xF1\xCCYours,\x80Jan";
+        let document = convert(Kind::WordPerfect, "wpd", &file(2, body)).unwrap();
+        assert_eq!(document.markdown, "The ferry leaves at nine from the north quay.\n\nYours, Jan\n");
         // A password: the text is not text.
         let mut locked = file(0, b"\x8A\x91\xF3 scrambled");
         locked[12] = 0x5A;
