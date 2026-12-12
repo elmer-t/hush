@@ -127,11 +127,12 @@ impl<R: Read + Seek> Archive<R> {
 }
 
 /// Whether an entry name stays inside the archive when used as a path: not absolute,
-/// no drive letter in front, no `..` step. A `:` further on is part of a file name
+/// no `..` step, and no step that starts like a drive (`C:`), which on Windows would
+/// replace the path it is joined to. Any other `:` is part of a file name
 /// (`Re: offer.txt`).
 pub fn is_safe_name(name: &str) -> bool {
-    let drive = matches!(name.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
-    !name.is_empty() && !name.starts_with('/') && !drive && !name.contains('\0') && name.split('/').all(|step| step != "..")
+    let drive = |step: &str| matches!(step.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    !name.is_empty() && !name.starts_with('/') && !name.contains('\0') && name.split('/').all(|step| step != ".." && !drive(step))
 }
 
 #[cfg(test)]
@@ -230,7 +231,7 @@ pub(crate) mod tests {
         for ok in ["a.txt", "dir/b.txt", "a..b/c", "..a/b", "Re: offer.txt", "log/12:30 notes.md", "ab:c"] {
             assert!(is_safe_name(ok), "{ok}");
         }
-        for bad in ["", "/etc/passwd", "../x", "a/../../x", "C:/x", "c:x", "a/..", "a\0b"] {
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "C:/x", "c:x", "a/C:x", "a/..", "a\0b"] {
             assert!(!is_safe_name(bad), "{bad}");
         }
     }
