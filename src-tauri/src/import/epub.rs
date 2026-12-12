@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::book::{Book, Chapter, chapter_link};
+use super::book::{Book, Chapter, MAX_HTML_NESTING, chapter_link, cut, nesting};
 use super::xml::{self, Element};
 use super::zipfile::{self, Archive};
 use super::{clean, formats};
@@ -20,11 +20,7 @@ const MAX_CHAPTERS: usize = 10_000;
 const MAX_CHAPTER_BYTES: u64 = 32 * 1024 * 1024;
 /// The most the package file or a table of contents may unpack to.
 const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
-/// Tags nested deeper than this in a chapter are not converted: the HTML converter
-/// walks the tree by recursion, and a stack overflow would close the app.
-const MAX_HTML_NESTING: usize = 200;
-/// The longest value of a frontmatter field. It is written on every chapter.
-const MAX_FIELD_CHARS: usize = 300;
+
 /// Encryption that only hides the embedded fonts: the text is readable.
 const FONT_OBFUSCATION: &[&str] = &["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"];
 
@@ -189,14 +185,6 @@ fn metadata(package: &Element) -> Book {
     Book { title, fields, ..Default::default() }
 }
 
-/// A field value of at most [`MAX_FIELD_CHARS`] characters.
-fn cut(value: &str) -> String {
-    if value.chars().count() <= MAX_FIELD_CHARS {
-        return value.to_string();
-    }
-    value.chars().take(MAX_FIELD_CHARS).collect::<String>().trim_end().to_string() + "…"
-}
-
 /// One XML part of the book as a tree, in whatever encoding it is written; `None`
 /// when the zip has no such part. Counts towards `budget`.
 fn part(zip: &mut Archive<impl Read + Seek>, name: &str, budget: &mut u64) -> Result<Option<Element>, String> {
@@ -225,29 +213,6 @@ impl Names {
             None => Err(zipfile::Error::Missing(name.to_string())),
         }
     }
-}
-
-/// How deep the tags of `html` are nested, counted as a browser would not: every
-/// opening tag that is not closed counts, so the result is never too low.
-fn nesting(html: &str) -> usize {
-    let (mut depth, mut deepest) = (0usize, 0usize);
-    let bytes = html.as_bytes();
-    for (i, _) in html.match_indices('<') {
-        match bytes.get(i + 1) {
-            Some(b'/') => depth = depth.saturating_sub(1),
-            Some(c) if c.is_ascii_alphabetic() => {
-                let end = html[i..].find('>').map_or(html.len(), |e| i + e);
-                let name: String = html[i + 1..end].chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
-                let void = matches!(name.as_str(), "br" | "hr" | "img" | "meta" | "link" | "input" | "col" | "area" | "base" | "wbr");
-                if !void && !html[..end].ends_with('/') {
-                    depth += 1;
-                    deepest = deepest.max(depth);
-                }
-            }
-            _ => {}
-        }
-    }
-    deepest
 }
 
 /// The titles the table of contents gives, by the file each entry points at: the
@@ -556,8 +521,8 @@ mod tests {
         // Tags nested 100,000 deep would overflow the converter's stack.
         let deep = "<div>".repeat(100_000) + "text";
         let book = book(&[(CONTAINER, CONTAINER_XML), ("book.opf", package.as_bytes()), ("a.xhtml", A), ("deep.xhtml", deep.as_bytes())]).unwrap();
-        assert!(book.fields.iter().all(|(_, value)| value.chars().count() <= MAX_FIELD_CHARS + 1), "{:?}", book.fields.iter().map(|f| f.1.len()).collect::<Vec<_>>());
-        assert_eq!(book.title.as_ref().map(|t| t.chars().count()), Some(MAX_FIELD_CHARS + 1));
+        assert!(book.fields.iter().all(|(_, value)| value.chars().count() <= crate::import::book::MAX_FIELD_CHARS + 1), "{:?}", book.fields.iter().map(|f| f.1.len()).collect::<Vec<_>>());
+        assert_eq!(book.title.as_ref().map(|t| t.chars().count()), Some(crate::import::book::MAX_FIELD_CHARS + 1));
         // `A.XHTML` in the package is `a.xhtml` in the zip.
         assert!(book.chapters[0].markdown.starts_with("# First"));
         assert_eq!(book.chapters[1].markdown, "");

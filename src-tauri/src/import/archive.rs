@@ -11,7 +11,7 @@ use std::path::Path;
 use super::documents::MAX_SOURCE_BYTES;
 use super::rules::CompiledRule;
 use super::zipfile::{self, Archive};
-use super::{Entry, PrepareError, Tree, book, docx, epub, formats, odt, prepare_from, scan_tree};
+use super::{Entry, PrepareError, Tree, book, docx, epub, formats, mobi, odt, prepare_from, scan_tree};
 
 /// Entries (files and folders) an archive on disk may hold, archives inside it included.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -59,7 +59,23 @@ fn skip(rel: &Path, reason: impl Into<String>) -> Entry {
 
 /// Whether the file at `rel` is read as several files: an archive, or a book.
 pub fn is_archive(rel: &Path) -> bool {
-    matches!(formats::extension(rel).as_str(), "zip" | "gz" | "epub")
+    let kind = formats::extension(rel);
+    matches!(kind.as_str(), "zip" | "gz" | "epub") || mobi::EXTENSIONS.contains(&kind.as_str())
+}
+
+/// The notes of a Kindle or Palm book at `rel`, whose whole file is `bytes`: a
+/// folder of chapters, or one entry when it is no book or cannot be read.
+pub fn expand_palm(rel: &Path, bytes: &[u8], modified: i64, rules: &[CompiledRule]) -> Vec<Entry> {
+    let one = |result| vec![Entry { rel: rel.to_path_buf(), result }];
+    match mobi::kind(bytes) {
+        // Counted by its extension, like any file that is not read.
+        mobi::Kind::Other => one(Err(PrepareError::Unsupported)),
+        mobi::Kind::Unread(format) => one(Err(PrepareError::UnsupportedDocument(format.into()))),
+        mobi::Kind::Mobi | mobi::Kind::PalmDoc => match mobi::read(bytes) {
+            Ok(book) => book::entries(rel, &formats::extension(rel), book, modified, rules),
+            Err(reason) => vec![skip(rel, reason)],
+        },
+    }
 }
 
 /// The notes of a zip at `rel`: one entry per file in it, under a folder named after
@@ -212,6 +228,13 @@ fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context
         return vec![Entry { rel: rel.to_path_buf(), result }];
     }
     let kind = formats::extension(rel);
+    if mobi::EXTENSIONS.contains(&kind.as_str()) {
+        let entries = expand_palm(rel, &bytes, modified, context.rules);
+        // The text of the book counts towards what the archive may unpack to.
+        let text: usize = entries.iter().filter_map(|e| e.result.as_ref().ok()).map(|p| p.body.len()).sum();
+        context.budget = context.budget.saturating_sub(text as u64);
+        return entries;
+    }
     // A book is no level: nothing in it is unpacked as an archive. A `.gz` is one: a
     // `.gz` that unpacks to itself would otherwise never end.
     let level = usize::from(kind != "epub");
@@ -396,6 +419,32 @@ mod tests {
         let other = zip_of(&[("a.txt", b"alpha")]);
         assert_eq!(listed(&zip("a.epub", &other)), ["a.epub: !damaged or not an EPUB book (no container file)"]);
         assert!(listed(&zip("a.epub", b"MOBI, not a zip"))[0].starts_with("a.epub: !damaged or not a zip file"));
+    }
+
+    #[test]
+    fn a_kindle_book_in_an_archive_is_a_folder_of_its_chapters() {
+        let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/import/kindle/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mobi = fixture("harbour.mobi");
+        let lines = listed(&zip("books.zip", &zip_of(&[("shelf/harbour.mobi", &mobi), ("note.txt", b"A note.")])));
+        assert!(lines.len() > 2, "{lines:?}");
+        let (rest, chapters): (Vec<_>, Vec<_>) = lines.iter().partition(|line| line.contains("note.txt"));
+        for line in chapters {
+            assert!(line.starts_with("books/shelf/harbour/") && line.ends_with(" in books/shelf/harbour"), "{line}");
+            assert!(line.contains(".mobi: "), "{line}");
+        }
+        assert_eq!(rest, ["books/note.txt: note in books"]);
+        // Formats that are not read, and files that only share the extension, are no notes.
+        let lines = listed(&zip(
+            "old.zip",
+            &zip_of(&[("a.pdb", &fixture("harbour-ereader.pdb")), ("b.pdb", &fixture("symbols.pdb")), ("c.mobi", &fixture("protected.mobi")), ("note.txt", b"A note.")]),
+        ));
+        assert_eq!(
+            lines,
+            ["old/a.pdb: !eReader book, not supported yet", "old/b.pdb: !format not supported yet", "old/c.mobi: !protected (DRM)", "old/note.txt: note in old"]
+        );
+        // A cut-off book is reported, and the rest of the archive is read.
+        let lines = listed(&zip("cut.zip", &zip_of(&[("harbour.mobi", &mobi[..mobi.len() / 3]), ("note.txt", b"A note.")])));
+        assert!(lines.contains(&"cut/note.txt: note in cut".to_string()), "{lines:?}");
     }
 
     #[test]
