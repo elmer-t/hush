@@ -365,6 +365,99 @@ fn every_truncation_of_a_pdf_is_survived() {
     }
 }
 
+#[test]
+fn mail_becomes_a_note_with_its_headers() {
+    // A number for a name: the subject is the title.
+    let p = prepare("mail/00012.eml").unwrap();
+    assert_eq!(p.title, "Ferry times for the café crew");
+    assert_eq!(p.created_from, CreatedFrom::Document);
+    assert_eq!(chrono::DateTime::from_timestamp_millis(p.created_at).unwrap().to_rfc3339(), "2004-03-12T09:15:00+00:00");
+    for expected in [
+        "subject: Ferry times for the café crew\n",
+        "author: Jan de Vries\n",
+        "author_email: jan@example.org\n",
+        // The HTML part, not the plain one.
+        "The ferry leaves at **seven**; the café opens at six. Zażółć gęślą jaźń.",
+        "- Monday 09:00\n- Tuesday 10:30\n",
+        "[the ferry site](https://example.com/ferry)",
+        "**Attachments (not imported):** timetable 2004.pdf, quay.png\n",
+    ] {
+        assert!(p.body.contains(expected), "{expected:?} missing from:\n{}", p.body);
+    }
+    assert!(!p.body.contains("plain version") && !p.body.contains("color:red"), "{}", p.body);
+    insta::assert_snapshot!("mail_00012_eml", p.body);
+
+    // A name that says something stays the title.
+    assert_eq!(prepare("mail/Ferry times.eml").unwrap().title, "Ferry times");
+
+    let p = prepare("mail/post.nws").unwrap();
+    assert_eq!(p.title, "post");
+    assert!(p.body.contains("> Vaart de boot in maart?\n\nJa, elke dag om zeven uur. Het café is open."), "{}", p.body);
+    assert!(p.body.contains("author: skipper@example.org\n"), "{}", p.body);
+    insta::assert_snapshot!("mail_post_nws", p.body);
+}
+
+#[test]
+fn a_web_archive_is_its_page() {
+    let p = prepare("mail/harbour.mht").unwrap();
+    assert_eq!(p.title, "harbour");
+    assert_eq!(chrono::DateTime::from_timestamp_millis(p.created_at).unwrap().to_rfc3339(), "2004-03-14T11:00:00+00:00");
+    for expected in ["# Harbour office", "Opening hours of the café: six to nine. Prices from €4,50.", "| Monday | 09:00 |"] {
+        assert!(p.body.contains(expected), "{expected:?} missing from:\n{}", p.body);
+    }
+    for unwanted in ["Attachments", "Internet Explorer", "author", "=E9", "Content-Type"] {
+        assert!(!p.body.contains(unwanted), "{unwanted:?} in:\n{}", p.body);
+    }
+    insta::assert_snapshot!("mail_harbour_mht", p.body);
+}
+
+#[test]
+fn ansi_text_keeps_its_columns() {
+    let p = prepare("mail/welcome.ans").unwrap();
+    assert_eq!(p.title, "welcome");
+    let screen = "```\n╔══════════════════════╗\n║  FERRY BBS           ║\n║  café open 6─9        ║\n╚══════════════════════╝\n```\n";
+    assert!(p.body.ends_with(screen), "{}", p.body);
+    // The same behind a text extension, found by its first bytes.
+    let p = prepare("mail/menu.txt").unwrap();
+    assert!(p.body.ends_with("```\n[1] Timetable\n[2] Café prices\n```\n"), "{}", p.body);
+}
+
+#[test]
+fn mail_that_is_damaged_or_no_mail_is_survived() {
+    let eml = fs::read(fixture("mail/00012.eml")).unwrap();
+    let mht = fs::read(fixture("mail/harbour.mht")).unwrap();
+    let ans = fs::read(fixture("mail/welcome.ans")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes) in [("cut.eml", &eml), ("cut.mht", &mht), ("cut.ans", &ans)] {
+        for end in 0..bytes.len() {
+            fs::write(dir.path().join(name), &bytes[..end]).unwrap();
+            let _ = import::prepare(dir.path(), Path::new(name), &[]);
+        }
+        for at in (0..bytes.len()).step_by(3) {
+            let mut bad = bytes.clone();
+            bad[at] ^= 0x5A;
+            fs::write(dir.path().join(name), &bad).unwrap();
+            let _ = import::prepare(dir.path(), Path::new(name), &[]);
+        }
+    }
+    // Text behind a mail extension stays the text it is; mail headers in a file
+    // without an extension stay plain text, as before.
+    let source = folder_with(&[
+        ("note.eml", b"Just a note.\r\nNothing more.\r\n"),
+        ("saved message", &eml),
+        ("only attachments.eml", b"From: jan@example.org\r\nSubject: Photos\r\nContent-Type: image/png; name=\"a.png\"\r\nContent-Disposition: attachment; filename=\"a.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n"),
+        ("empty.eml", b"From: jan@example.org\r\nSubject: Nothing\r\n\r\n"),
+    ]);
+    let note = import::prepare(source.path(), Path::new("note.eml"), &[]).unwrap();
+    assert!(note.body.contains("Just a note."), "{}", note.body);
+    let saved = import::prepare(source.path(), Path::new("saved message"), &[]).unwrap();
+    assert!(saved.body.contains("Subject: Ferry times"), "the headers are still text:\n{}", saved.body);
+    let photos = import::prepare(source.path(), Path::new("only attachments.eml"), &[]).unwrap();
+    assert!(photos.body.ends_with("**Attachments (not imported):** a.png\n"), "{}", photos.body);
+    let empty = import::prepare(source.path(), Path::new("empty.eml"), &[]).unwrap_err();
+    assert_eq!(empty.to_string(), "no text in the message");
+}
+
 /// For a folder of real files, which the repository does not hold:
 /// `HUSH_DOCUMENT_SAMPLES=<folder> cargo test --release --test import_documents real_documents -- --ignored --nocapture`.
 /// Prints what each file gives and how long it takes, then reads damaged copies of it.

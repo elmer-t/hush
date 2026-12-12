@@ -82,7 +82,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Document, Failure> {
         warnings.push(format!("tables beyond {MAX_TABLE_CELLS} cells were left out"));
     }
     let created_at = ir.metadata.created.as_deref().and_then(parse_document_date);
-    Ok(Document { markdown: document::render(&out.finish()), created_at, warnings })
+    Ok(Document { markdown: document::render(&out.finish()), created_at, warnings, ..Default::default() })
 }
 
 #[derive(Default)]

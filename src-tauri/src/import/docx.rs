@@ -83,7 +83,7 @@ pub fn convert(zip: &mut Archive<impl Read + Seek>) -> Result<Document, String> 
         .ok()
         .flatten()
         .and_then(|core| core.child("dcterms:created").and_then(|c| parse_document_date(&c.text())));
-    Ok(Document { markdown: document::render(&blocks), created_at, warnings: Vec::new() })
+    Ok(Document { markdown: document::render(&blocks), created_at, ..Default::default() })
 }
 
 struct Relationship {

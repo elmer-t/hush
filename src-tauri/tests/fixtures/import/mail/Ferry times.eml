@@ -1,0 +1,51 @@
+From: Jan de Vries <jan@example.org>
+To: Piet <piet@example.org>
+Subject: Ferry times for the =?utf-8?q?caf=C3=A9?= crew
+Date: Fri, 12 Mar 2004 10:15:00 +0100
+Message-ID: <1@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============8892712233973449316=="
+
+--===============8892712233973449316==
+Content-Type: multipart/alternative;
+ boundary="===============5021885452804980661=="
+
+--===============5021885452804980661==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Hi Piet,
+
+The plain version of the timetable.
+
+--===============5021885452804980661==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><head><style>p{color:red}</style></head><body><p>Hi Piet,</p><p>The fer=
+ry leaves at <b>seven</b>; the caf=C3=A9 opens at six. Za=C5=BC=C3=B3=C5=82=
+=C4=87 g=C4=99=C5=9Bl=C4=85 ja=C5=BA=C5=84.</p><ul><li>Monday 09:00</li><li>T=
+uesday 10:30</li></ul><p>See <a href=3D"https://example.com/ferry">the ferry =
+site</a>.</p></body></html>
+
+--===============5021885452804980661==--
+
+--===============8892712233973449316==
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="timetable 2004.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjQgbm90IHJlYWxseQ==
+
+--===============8892712233973449316==
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="quay.png"
+MIME-Version: 1.0
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6
+kgAAAABJRU5ErkJggg==
+
+--===============8892712233973449316==--

@@ -170,6 +170,13 @@ pub fn split_frontmatter(body: &str) -> Option<(&str, usize)> {
     None
 }
 
+/// Whether the body's frontmatter has a top-level field with this key.
+pub fn frontmatter_has_field(body: &str, key: &str) -> bool {
+    split_frontmatter(body).is_some_and(|(yaml, _)| {
+        yaml.lines().any(|line| line.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with(':')))
+    })
+}
+
 /// Whether frontmatter YAML can be read: empty, or a mapping.
 pub fn frontmatter_is_valid(yaml: &str) -> bool {
     match load_frontmatter(yaml) {

@@ -12,6 +12,7 @@
 //! what would happen; a real run also writes the notes in batches. The source folder
 //! is only ever read.
 
+mod ansi;
 pub mod clean;
 mod dates;
 mod doc;
@@ -19,6 +20,7 @@ mod document;
 mod documents;
 mod docx;
 pub mod formats;
+mod mail;
 mod odt;
 mod pdf;
 mod rtf;
@@ -293,13 +295,36 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
     let source = match formats::sniff(rel, &bytes) {
         Some(format) => {
-            if meta.len() > MAX_TEXT_BYTES {
+            let wrapped = formats::wrapped(rel, &bytes, format);
+            // A message is mostly its attachments: the cap on text is for its text.
+            let is_mime = matches!(wrapped, Some(formats::Wrapped::Mail | formats::Wrapped::WebArchive));
+            if is_mime && meta.len() > documents::MAX_SOURCE_BYTES {
+                return Err(PrepareError::Unreadable(documents::source_too_large(meta.len())));
+            }
+            if !is_mime && meta.len() > MAX_TEXT_BYTES {
                 return Err(PrepareError::TooLarge(meta.len()));
             }
             bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
             file.read_to_end(&mut bytes)?;
-            let (original, encoding_warning) = formats::decode(bytes);
-            Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
+            let converted = match wrapped {
+                Some(formats::Wrapped::Mail) => mail::convert(&bytes, false),
+                Some(formats::Wrapped::WebArchive) => mail::convert(&bytes, true),
+                Some(formats::Wrapped::Ansi) => Some(ansi::convert(&bytes)),
+                None => None,
+            };
+            match converted {
+                Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
+                    return Err(PrepareError::TooLarge(document.markdown.len() as u64));
+                }
+                Some(Ok(document)) => Source::Document(document),
+                Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
+                // No message in it after all: the text it is.
+                None if meta.len() > MAX_TEXT_BYTES => return Err(PrepareError::TooLarge(meta.len())),
+                None => {
+                    let (original, encoding_warning) = formats::decode(bytes);
+                    Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
+                }
+            }
         }
         None => match documents::convert(rel, &bytes, &mut file, meta.len()) {
             Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
@@ -326,19 +351,26 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
 
 /// The note for a file that was read: title, folder, rules, frontmatter and dates.
 fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> Prepared {
-    let (format, original, text, mut warnings, document_created) = match source {
+    let (format, original, text, mut warnings, document) = match source {
         Source::Text { format, original, mut warnings } => {
             let text = to_text(format, &original, &mut warnings);
-            (Some(format), original, text, warnings, None)
+            (Some(format), original, text, warnings, document::Document::default())
         }
         // There is no text "before": the source is not text.
-        Source::Document(d) => (None, String::new(), d.markdown, d.warnings, d.created_at),
+        Source::Document(mut d) => {
+            (None, String::new(), std::mem::take(&mut d.markdown), std::mem::take(&mut d.warnings), d)
+        }
     };
     let has_frontmatter = matches!(format, Some(Format::Markdown | Format::Text));
 
     let path = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let folder = markdown::normalize_folder(&rel.parent().map(|p| p.to_string_lossy()).unwrap_or_default());
     let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // A message called `00012.eml` is better known by its subject.
+    let stem = match document.title {
+        Some(title) if mail::says_nothing(&stem) => title,
+        _ => stem,
+    };
 
     let (yaml, content_start) = match markdown::split_frontmatter(&text).filter(|_| has_frontmatter) {
         Some((yaml, end)) => {
@@ -364,8 +396,14 @@ fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> 
         None => found.content.clone(),
     };
 
-    let (body, parsed) = with_found_fields(&text[..content_start], &content, &found, &folder);
-    let (created_at, created_from) = created_date(&found, &parsed, &stem, document_created, modified);
+    let (mut body, parsed) = with_found_fields(&text[..content_start], &content, &found, &folder);
+    for (key, value) in document.fields {
+        // What a rule found for the same field stays.
+        if !markdown::frontmatter_has_field(&body, key) {
+            body = markdown::set_frontmatter_field(&body, key, &[value]);
+        }
+    }
+    let (created_at, created_from) = created_date(&found, &parsed, &stem, document.created_at, modified);
 
     Prepared {
         path,

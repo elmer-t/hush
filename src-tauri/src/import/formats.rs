@@ -109,6 +109,31 @@ pub fn is_word_binary(ext: &str) -> bool {
     matches!(ext, "doc" | "dot" | "wbk" | "wrd")
 }
 
+/// A file that is text to look at but needs a reader of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wrapped {
+    /// A mail or news message (`.eml`, `.nws`).
+    Mail,
+    /// A web page saved as one MIME file (`.mht`).
+    WebArchive,
+    /// DOS text with ANSI escape sequences.
+    Ansi,
+}
+
+/// Whether a file [`sniff`] took for text is one of the [`Wrapped`] kinds. Mail and
+/// web archives go by extension: a file without one that starts with mail headers
+/// stays plain text. ANSI text goes by `.ans` or by an escape sequence at the start
+/// of a file that would otherwise be read as plain text.
+pub fn wrapped(path: &Path, head: &[u8], format: Format) -> Option<Wrapped> {
+    match extension(path).as_str() {
+        "eml" | "nws" => Some(Wrapped::Mail),
+        "mht" | "mhtml" => Some(Wrapped::WebArchive),
+        "ans" => Some(Wrapped::Ansi),
+        _ if format == Format::Text && super::ansi::has_escape_sequence(head) => Some(Wrapped::Ansi),
+        _ => None,
+    }
+}
+
 /// Whether the extension is a system or code file: left out without being opened.
 pub fn ignored(path: &Path) -> bool {
     IGNORED.contains(&extension(path).as_str())
