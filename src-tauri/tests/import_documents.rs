@@ -241,17 +241,25 @@ fn word_files_that_cannot_be_read_say_why() {
     let report = run(&session, source.path(), true);
     assert_eq!(report.imported, 2, "a Word file is read behind any extension");
     let skipped: Vec<(&str, &str)> = report.skipped.iter().map(|s| (s.path.as_str(), s.message.as_str())).collect();
-    assert_eq!(skipped.len(), 3, "{skipped:?}");
-    assert_eq!(skipped[0].0, "half.doc");
-    assert!(skipped[0].1.starts_with("damaged or not a readable Word file"), "{}", skipped[0].1);
-    assert_eq!(skipped[1], ("locked.doc", "password-protected"));
-    assert_eq!(skipped[2], ("sheet.doc", "damaged or not a readable Word file (no text stream)"));
-    // Older than Word 6, or not Word at all: named, for the text-salvage issue.
-    let unsupported: Vec<(&str, usize)> = report.unsupported.iter().map(|u| (u.format.as_str(), u.count)).collect();
+    let no_text = |format: &str| format!("{format}: no reader for this format, and too little readable text in it to salvage");
+    assert_eq!(skipped[1].0, "half.doc");
+    assert!(skipped[1].1.starts_with("damaged or not a readable Word file"), "{}", skipped[1].1);
+    let rest: Vec<(&str, String)> = skipped.iter().filter(|s| s.0 != "half.doc").map(|s| (s.0, s.1.to_string())).collect();
     assert_eq!(
-        unsupported,
-        [("Works document", 2), ("Office document", 1), ("Windows Write or Word for DOS document", 1), ("Word 2 document", 1)]
+        rest,
+        [
+            // Older than Word 6, or not Word at all: their text is looked for, and here there is none.
+            ("embeds word.wps", no_text("Works document")),
+            ("locked.doc", "password-protected".to_string()),
+            ("sheet.doc", "damaged or not a readable Word file (no text stream)".to_string()),
+            ("word 2.doc", no_text("Word 2 document")),
+            ("word for dos.doc", no_text("Windows Write or Word for DOS document")),
+            ("works.wps", no_text("Works document")),
+        ]
     );
+    // An OLE file behind a name that is no document's is counted, not searched.
+    let unsupported: Vec<(&str, usize)> = report.unsupported.iter().map(|u| (u.format.as_str(), u.count)).collect();
+    assert_eq!(unsupported, [("Office document", 1)]);
 }
 
 #[test]

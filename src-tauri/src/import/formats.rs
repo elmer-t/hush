@@ -55,9 +55,9 @@ const DOCUMENT: &[&str] =
 pub const PDF_MAGIC: &[u8] = b"%PDF";
 pub const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 pub const OLE_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
-const WORDPERFECT_MAGIC: &[u8] = b"\xFFWPC";
-const WRITE_MAGIC: [&[u8]; 2] = [&[0x31, 0xBE, 0, 0], &[0x32, 0xBE, 0, 0]];
-const WORD2_MAGIC: &[u8] = &[0xDB, 0xA5];
+pub const WORDPERFECT_MAGIC: &[u8] = b"\xFFWPC";
+pub const WRITE_MAGIC: [&[u8]; 2] = [&[0x31, 0xBE, 0, 0], &[0x32, 0xBE, 0, 0]];
+pub const WORD2_MAGIC: &[u8] = &[0xDB, 0xA5];
 
 /// File signatures of binary formats that may hide behind a text extension.
 const MAGIC: &[&[u8]] = &[
@@ -69,6 +69,9 @@ const MAGIC: &[&[u8]] = &[
     b"GIF8",
     b"MZ", // executables
 ];
+
+/// The signature of a Microsoft Reader book (`.lit`).
+pub const LIT_MAGIC: &[u8] = b"ITOLITLS";
 
 /// How many bytes are looked at to tell text from binary.
 pub const SNIFF_BYTES: usize = 8192;

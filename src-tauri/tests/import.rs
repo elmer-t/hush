@@ -181,7 +181,7 @@ fn system_and_code_files_are_ignored_and_counted() {
 #[test]
 fn documents_are_judged_by_content_before_extension() {
     let source = tempfile::tempdir().unwrap();
-    // A binary Word format without a reader yet (Word 2; #282).
+    // A binary Word format without a reader (Word 2), and without text to salvage.
     let word2 = b"\xDB\xA5\x2D\x00";
     let files: [(&str, Vec<u8>); 7] = [
         ("rich.doc", br"{\rtf1\ansi\deff0 Dear Jan,\par the ferry was \b late\b0  again.}".to_vec()),
@@ -203,7 +203,7 @@ fn documents_are_judged_by_content_before_extension() {
     let plain = import::prepare(source.path(), Path::new("plain.doc"), &rules).unwrap();
     assert!(plain.body.contains("The ferry was late again."), "{}", plain.body);
     let real = import::prepare(source.path(), Path::new("real.doc"), &rules).unwrap_err();
-    assert_eq!(real.to_string(), "Word 2 document, not supported yet");
+    assert_eq!(real.to_string(), "Word 2 document: no reader for this format, and too little readable text in it to salvage");
 
     let (_dir, session) = unlocked();
     let report = run(&session, source.path(), false);
@@ -211,22 +211,28 @@ fn documents_are_judged_by_content_before_extension() {
     assert_eq!(
         report.unsupported,
         vec![
-            import::FormatCount { format: "Word 2 document".into(), count: 2 },
-            import::FormatCount { format: "Works document".into(), count: 1 },
+            // An empty file: no signature, nothing to salvage.
             import::FormatCount { format: "unrecognised .doc document".into(), count: 1 },
         ]
     );
-    assert_eq!(report.skipped_count, 0);
+    // Documents whose text was looked for and not found are listed with the reason.
+    let skipped: Vec<&str> = report.skipped.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(skipped, ["real 2.doc", "real.doc", "sheet.wps"]);
     session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["page", "plain", "rich"]))).unwrap();
 }
 
 #[test]
 fn a_large_binary_document_is_not_read_whole() {
     let source = tempfile::tempdir().unwrap();
-    // A format without a reader is turned down on its first bytes, whatever its size.
+    // A document without a reader is searched for text up to the source cap, not
+    // beyond: there it is turned down on its first bytes.
     let mut works = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
     works.resize(import::MAX_TEXT_BYTES as usize + 1, 0);
-    fs::write(source.path().join("big.wri"), works).unwrap();
+    fs::write(source.path().join("big.wri"), &works).unwrap();
+    let huge = fs::File::create(source.path().join("huge.wri")).unwrap();
+    std::io::Write::write_all(&mut &huge, &works[..8]).unwrap();
+    huge.set_len(101 * 1024 * 1024).unwrap();
+    drop(huge);
     fs::write(source.path().join("big.doc"), "line\n".repeat(import::MAX_TEXT_BYTES as usize / 5 + 1)).unwrap();
     // A PDF has a reader, which wants the file whole: up to the source cap, not beyond.
     // The file is sparse, so it takes no room on disk.
@@ -236,6 +242,12 @@ fn a_large_binary_document_is_not_read_whole() {
     drop(pdf);
     let rules = [];
     let e = import::prepare(source.path(), Path::new("big.wri"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "Office document: no reader for this format, and too little readable text in it to salvage");
+    let e = import::prepare(source.path(), Path::new("huge.wri"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "source file too large to read (101 MB; documents up to 100 MB are read)");
+    // An OLE file behind a name that is no document's is counted on its first bytes.
+    fs::rename(source.path().join("huge.wri"), source.path().join("huge.bak")).unwrap();
+    let e = import::prepare(source.path(), Path::new("huge.bak"), &rules).unwrap_err();
     assert!(matches!(e, PrepareError::UnsupportedDocument(ref k) if k == "Office document"), "{e}");
     let e = import::prepare(source.path(), Path::new("big.doc"), &rules).unwrap_err();
     assert!(matches!(e, PrepareError::TooLarge(_)), "{e}");

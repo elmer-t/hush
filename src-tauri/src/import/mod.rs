@@ -29,6 +29,7 @@ mod odt;
 mod pdf;
 mod rtf;
 pub mod rules;
+mod salvage;
 mod xml;
 mod zipfile;
 
