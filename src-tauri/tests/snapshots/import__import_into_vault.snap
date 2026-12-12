@@ -9,7 +9,7 @@ cancelled: false
 not imported web page assets: 2
 not imported .png: 1
 not imported .txt: 1
-not imported PDF document: 1
+skipped archive/docs/scan.pdf: no text, scanned pages
 warning archive/forum/thread-0001.md: dropped HTML markup: <!-- comment -->, <script>, <style>, <table>, <td>, <title>, <tr>, <u>
 warning archive/forum/thread-0002.md: dropped HTML markup: <center>, <div>, <span>
 warning archive/letters/Brief [concept] #2.md: title changed to 'Brief (concept) 2': titles can't contain [ ] # | / \

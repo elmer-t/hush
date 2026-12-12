@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::document::Document;
 use super::zipfile::Archive;
-use super::{doc, docx, formats, odt};
+use super::{doc, docx, formats, odt, pdf};
 
 /// A source file larger than this is not read into memory to look inside it.
 pub const MAX_SOURCE_BYTES: u64 = 100 * 1024 * 1024;
@@ -34,7 +34,21 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
     if head.starts_with(formats::OLE_MAGIC) {
         return ole(&ext, file, len);
     }
+    if head.starts_with(formats::PDF_MAGIC) {
+        // The signature is long enough to believe behind any extension.
+        return Some(whole(file, len).and_then(pdf::convert).and_then(with_text));
+    }
     None
+}
+
+/// The whole file in memory, for a reader that wants it so.
+fn whole<R: Read + Seek>(file: &mut R, len: u64) -> Result<Vec<u8>, String> {
+    if len > MAX_SOURCE_BYTES {
+        return Err(source_too_large(len));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)).map_err(|e| format!("could not be read: {e}"))?;
+    Ok(bytes)
 }
 
 /// An OLE file: a Word document, an encrypted `.docx`, or something else (a sheet, a

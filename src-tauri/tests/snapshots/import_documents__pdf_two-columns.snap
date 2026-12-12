@@ -1,0 +1,56 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: pdf
+---
+Morning
+The left column starts here and tells about the morning boat. It leaves the quay at seven and takes the long channel when the tide is low, which adds twenty minutes to the crossing. (L0)
+
+Freight goes on first. Cars wait on the east side of the quay until the deck hand waves them on, one row at a time, heaviest in the middle. (L1)
+
+The left column starts here and tells about the morning boat. It leaves the quay at seven and takes the long channel when the tide is low, which adds twenty minutes to the crossing. (L2)
+
+Freight goes on first. Cars wait on the east side of the quay until the deck hand waves them on, one row at a time, heaviest in the middle. (L3)
+
+The left column starts here and tells about the morning boat. It leaves the quay at seven and takes the long channel when the tide is low, which adds twenty minutes to the crossing. (L4)
+
+Freight goes on first. Cars wait on the east side of the quay until the deck hand waves them on, one row at a time, heaviest in the middle. (L5)
+
+The left column starts here and tells about the morning boat. It leaves the quay at seven and takes the long channel when the tide is low, which adds twenty minutes to the crossing. (L6)
+
+Freight goes on first. Cars wait on the east side of the quay until the deck hand waves them on, one row at a time, heaviest in the middle. (L7)
+
+Evening
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R0)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R1)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R2)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R3)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R4)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R5)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R6)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R7)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R8)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R9)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R10)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R11)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R12)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R13)
+
+The story goes on with the evening boat. It returns at half past nine and carries the mail, the bread for the next morning and whoever missed the afternoon crossing. (R14)
+
+In winter the evening boat does not sail on Sundays. The harbour office posts changes on the board next to the ticket window. (R15)

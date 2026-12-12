@@ -92,6 +92,8 @@ fn fixture_files_are_cleaned() {
                 unsupported.push(rel.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            // The scanned PDF: a document that is read and has no text.
+            Err(PrepareError::Unreadable(reason)) if reason == "no text, scanned pages" => continue,
             Err(e) => panic!("{}: {e}", rel.display()),
         };
         let mut out = format!(
@@ -112,7 +114,7 @@ fn fixture_files_are_cleaned() {
     }
     assert_eq!(
         unsupported,
-        ["archive/docs/fake.txt", "archive/docs/scan.pdf", "attachments/photo.png"]
+        ["archive/docs/fake.txt", "attachments/photo.png"]
     );
 }
 
@@ -187,7 +189,7 @@ fn documents_are_judged_by_content_before_extension() {
         ("page.wps", b"<html><body><p>Works export</p></body></html>".to_vec()),
         ("real.doc", [word2.as_slice(), &[0u8; 600]].concat()),
         ("real 2.doc", [word2.as_slice(), &[0u8; 600]].concat()),
-        ("paper.pdf", b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj".to_vec()),
+        ("sheet.wps", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 a Works file".to_vec()),
         ("empty.doc", Vec::new()),
     ];
     for (name, bytes) in files {
@@ -210,7 +212,7 @@ fn documents_are_judged_by_content_before_extension() {
         report.unsupported,
         vec![
             import::FormatCount { format: "Word 2 document".into(), count: 2 },
-            import::FormatCount { format: "PDF document".into(), count: 1 },
+            import::FormatCount { format: "Works document".into(), count: 1 },
             import::FormatCount { format: "unrecognised .doc document".into(), count: 1 },
         ]
     );
@@ -221,15 +223,24 @@ fn documents_are_judged_by_content_before_extension() {
 #[test]
 fn a_large_binary_document_is_not_read_whole() {
     let source = tempfile::tempdir().unwrap();
-    let mut pdf = b"%PDF-1.4\n".to_vec();
-    pdf.resize(import::MAX_TEXT_BYTES as usize + 1, 0);
-    fs::write(source.path().join("big.pdf"), pdf).unwrap();
+    // A format without a reader is turned down on its first bytes, whatever its size.
+    let mut works = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
+    works.resize(import::MAX_TEXT_BYTES as usize + 1, 0);
+    fs::write(source.path().join("big.wri"), works).unwrap();
     fs::write(source.path().join("big.doc"), "line\n".repeat(import::MAX_TEXT_BYTES as usize / 5 + 1)).unwrap();
+    // A PDF has a reader, which wants the file whole: up to the source cap, not beyond.
+    // The file is sparse, so it takes no room on disk.
+    let pdf = fs::File::create(source.path().join("big.pdf")).unwrap();
+    std::io::Write::write_all(&mut &pdf, b"%PDF-1.4\n").unwrap();
+    pdf.set_len(101 * 1024 * 1024).unwrap();
+    drop(pdf);
     let rules = [];
-    let e = import::prepare(source.path(), Path::new("big.pdf"), &rules).unwrap_err();
-    assert!(matches!(e, PrepareError::UnsupportedDocument(ref k) if k == "PDF document"), "{e}");
+    let e = import::prepare(source.path(), Path::new("big.wri"), &rules).unwrap_err();
+    assert!(matches!(e, PrepareError::UnsupportedDocument(ref k) if k == "Office document"), "{e}");
     let e = import::prepare(source.path(), Path::new("big.doc"), &rules).unwrap_err();
     assert!(matches!(e, PrepareError::TooLarge(_)), "{e}");
+    let e = import::prepare(source.path(), Path::new("big.pdf"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "source file too large to read (101 MB; documents up to 100 MB are read)");
 }
 
 #[test]

@@ -286,7 +286,7 @@ fn unwrap(text: &str) -> String {
 }
 
 /// A line of plain paragraph text, as opposed to blank lines and other block syntax.
-fn is_paragraph_line(line: &str) -> bool {
+pub(super) fn is_paragraph_line(line: &str) -> bool {
     static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)").unwrap());
     static RULE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}|=+)\s*$").unwrap());
