@@ -6,9 +6,26 @@ use quick_xml::{Reader, XmlVersion};
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 
+use super::zipfile::Archive;
+
 /// Elements nested deeper than this are refused. The tree is walked by recursion on a
 /// worker thread's stack, and a stack overflow would close the app.
 pub const MAX_DEPTH: usize = 200;
+
+/// A tree with more elements and pieces of text than this is refused: each costs far
+/// more memory than its bytes in the file, and running out of memory closes the app.
+pub const MAX_NODES: usize = 2_000_000;
+/// The most one XML part of a zipped document may unpack to. A document's text is a
+/// fraction of its XML.
+pub const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
+
+/// One XML part of a zipped document as a tree; `None` when the zip has no such part.
+pub fn read_part<R: std::io::Read + std::io::Seek>(zip: &mut Archive<R>, name: &str) -> Result<Option<Element>, String> {
+    match zip.read_optional(name, MAX_PART_BYTES).map_err(|e| e.to_string())? {
+        Some(bytes) => parse(&String::from_utf8_lossy(&bytes)).map(Some),
+        None => Ok(None),
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Element {
@@ -78,8 +95,13 @@ pub fn parse(xml: &str) -> Result<Element, String> {
     let mut reader = Reader::from_str(xml);
     // Above the root sits a nameless element that collects it.
     let mut open: Vec<Element> = vec![Element::default()];
+    let mut nodes = 0usize;
     loop {
         let event = reader.read_event().map_err(|e| format!("damaged XML: {e}"))?;
+        nodes += 1;
+        if nodes > MAX_NODES {
+            return Err("XML too large to read".into());
+        }
         match event {
             Event::Start(start) => {
                 if open.len() > MAX_DEPTH {
@@ -219,6 +241,8 @@ mod tests {
         }
         let deep = "<a>".repeat(MAX_DEPTH + 5);
         assert_eq!(parse(&deep).unwrap_err(), "XML nested too deeply");
+        let wide = format!("<r>{}</r>", "<a/>".repeat(MAX_NODES));
+        assert_eq!(parse(&wide).unwrap_err(), "XML too large to read");
         // Truncated anywhere: an error or a tree, never a panic.
         let xml = r#"<w:p a="1"><w:r>text &amp; more</w:r><![CDATA[x]]></w:p>"#;
         for end in 0..xml.len() {

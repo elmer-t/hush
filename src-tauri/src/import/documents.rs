@@ -23,7 +23,7 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
             // Only a file that claims to be a document is reported as a damaged one.
             Err(e) => return formats::is_zipped_document(&ext).then(|| Err(e.to_string())),
         };
-        return if docx::is_docx(&zip) {
+        return if docx::is_docx(&mut zip) {
             Some(docx::convert(&mut zip).and_then(with_text))
         } else if odt::is_odt(&mut zip) {
             Some(odt::convert(&mut zip).and_then(with_text))

@@ -138,14 +138,14 @@ pub fn inline(spans: &[Span]) -> String {
             (false, false) => "",
         };
         let mut body = format!("{marker}{}{marker}", escape(core));
-        if let Some(url) = span.link.as_deref().filter(|u| !u.trim().is_empty()) {
-            let url = url.trim();
-            let target = if url.contains([' ', '(', ')', '<', '>']) {
+        if let Some(url) = span.link.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            let url: String = url.chars().filter(|c| !c.is_control()).collect();
+            let target = if url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>')) {
                 format!("<{}>", url.replace(['<', '>'], ""))
             } else {
-                url.to_string()
+                url
             };
-            body = format!("[{body}]({target})");
+            body = format!("[{}]({target})", body.replace(']', "\\]"));
         }
         out.push_str(lead);
         out.push_str(&body);
@@ -195,6 +195,8 @@ fn escape_line_start(line: &str) -> String {
         || trimmed.starts_with("===")
         || trimmed.starts_with("~~~")
         || ["- ", "+ "].iter().any(|m| trimmed.starts_with(m))
+        // Alone on a line, these underline the line above into a heading.
+        || (!trimmed.is_empty() && (trimmed.chars().all(|c| c == '=') || trimmed.chars().all(|c| c == '-')))
         || (digits > 0 && digits < 10 && (after_digits.starts_with(". ") || after_digits.starts_with(") ")));
     if !starts_block {
         return trimmed.to_string();
@@ -302,6 +304,8 @@ mod tests {
         let link = Span { link: Some("https://example.com/a b".into()), ..Span::plain("the site") };
         assert_eq!(inline(&[Span::plain("See "), link, Span::raw("[^2]")]), "See [the site](<https://example.com/a b>)[^2]");
         assert_eq!(inline(&[Span::plain("   ")]), "");
+        let odd = Span { link: Some("https://example.com/a\nb\tc".into()), ..Span::plain("see [1]") };
+        assert_eq!(inline(&[odd]), "[see [1\\]](https://example.com/abc)");
     }
 
     #[test]
@@ -310,8 +314,8 @@ mod tests {
         assert_eq!(escape("snake_case but _emphasis_"), "snake_case but \\_emphasis\\_");
         assert_eq!(escape("a < b, <b>, </i>, [[link]] [1]"), "a < b, \\<b>, \\</i>, \\[[link]] [1]");
         assert_eq!(
-            render(&[Block::Paragraph(vec![Span::plain("# not a heading\n1. not a list\n- nor this\n> or this\nplain")])]),
-            "\\# not a heading\n1\\. not a list\n\\- nor this\n\\> or this\nplain\n"
+            render(&[Block::Paragraph(vec![Span::plain("# not a heading\n1. not a list\n- nor this\n> or this\nplain\n==\n-")])]),
+            "\\# not a heading\n1\\. not a list\n\\- nor this\n\\> or this\nplain\n\\==\n\\-\n"
         );
     }
 
