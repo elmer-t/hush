@@ -2,9 +2,11 @@
 //!
 //! Best effort: every file that turns out to be text is imported. Markdown and plain
 //! text are cleaned (HTML, hard wraps), HTML and RTF documents are converted first,
-//! and data or code files are kept verbatim in a code block. Each note then goes
-//! through the label rules and gets frontmatter for what they found. Binary formats
-//! (Word, PDF, images, …) are counted in the report for a later version.
+//! and data files are kept verbatim in a code block. Each note then goes
+//! through the label rules and gets frontmatter for what they found. Document formats
+//! (Word, PDF, …) are judged by their content: one that holds RTF, HTML or plain text is
+//! imported, a binary one is counted in the report under the format found. System and
+//! code files (stylesheets, scripts, configuration) are ignored by extension.
 //!
 //! A dry run does all of that and reports
 //! what would happen; a real run also writes the notes in batches. The source folder
@@ -96,6 +98,9 @@ pub enum PrepareError {
     /// Not text, or a format that can't be read yet.
     #[error("format not supported yet")]
     Unsupported,
+    /// A document in a format that can't be read yet, named after its content.
+    #[error("{0}, not supported yet")]
+    UnsupportedDocument(String),
     #[error("too large to import as text ({:.1} MB)", *.0 as f64 / 1_048_576.0)]
     TooLarge(u64),
 }
@@ -109,7 +114,7 @@ pub enum CreatedFrom {
     Modified,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Scan {
     /// Every candidate file, relative to the source folder, sorted. Hidden files and
     /// folders are left out.
@@ -118,6 +123,9 @@ pub struct Scan {
     /// images that belong to the page rather than being notes. Such a folder with
     /// documents in it (Markdown, text, HTML, RTF) is scanned like any other.
     pub page_assets: usize,
+    /// System and code files (stylesheets, scripts, configuration) outside such
+    /// folders: never notes, so they are left out by extension without being opened.
+    pub ignored: usize,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -149,14 +157,18 @@ pub struct ImportReport {
     pub ambiguous_links: Vec<AmbiguousLink>,
     /// Before/after pairs of changed files (dry run only).
     pub samples: Vec<Sample>,
-    /// Files left out because their format can't be read yet, by format, most common first.
+    /// Files left out because their format can't be read yet, by format, most common
+    /// first: by extension, or for a document by the format its content showed.
     pub unsupported: Vec<FormatCount>,
+    /// System and code files (stylesheets, scripts, configuration) left out by
+    /// extension without being opened. Not part of `skipped` or `unsupported`.
+    pub ignored: usize,
     pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FormatCount {
-    /// `.doc`, `no extension`, …
+    /// `.png`, `no extension`, or for a document the format found: `Word document`, …
     pub format: String,
     pub count: usize,
 }
@@ -214,23 +226,26 @@ pub fn scan(root: &Path) -> std::io::Result<Scan> {
                 }
                 // Browsers fill `<page>_files` with styles, scripts and images. One that
                 // holds documents is an ordinary folder that happens to have that name.
-                let mut inner = Scan { files: Vec::new(), page_assets: 0 };
+                let mut inner = Scan::default();
                 walk(root, &path, &mut inner, false)?;
                 if inner.files.iter().any(|f| formats::is_document(f)) {
                     scan.files.extend(inner.files);
                     scan.page_assets += inner.page_assets;
+                    scan.ignored += inner.ignored;
                 } else {
-                    scan.page_assets += inner.files.len() + inner.page_assets;
+                    scan.page_assets += inner.files.len() + inner.page_assets + inner.ignored;
                 }
             } else if assets {
                 scan.page_assets += 1;
+            } else if formats::ignored(&path) {
+                scan.ignored += 1;
             } else {
                 scan.files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
             }
         }
         Ok(())
     }
-    let mut scan = Scan { files: Vec::new(), page_assets: 0 };
+    let mut scan = Scan::default();
     walk(root, root, &mut scan, false)?;
     Ok(scan)
 }
@@ -251,17 +266,21 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     // Opened once: on Windows every open also waits for the virus scanner.
     let mut file = File::open(root.join(rel))?;
     let meta = file.metadata()?;
+    // The start first: it tells text from binary, so a Word file or a PDF behind a
+    // document extension is not read whole just to be turned down.
+    let mut bytes = Vec::with_capacity((meta.len().min(MAX_TEXT_BYTES) as usize).max(formats::SNIFF_BYTES));
+    (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
+    let Some(format) = formats::sniff(rel, &bytes) else {
+        return Err(match formats::document_kind(rel, &bytes) {
+            Some(kind) => PrepareError::UnsupportedDocument(kind),
+            None => PrepareError::Unsupported,
+        });
+    };
     if meta.len() > MAX_TEXT_BYTES {
-        // Only the start, to tell a big text file from a binary one.
-        let mut head = Vec::with_capacity(formats::SNIFF_BYTES);
-        (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut head)?;
-        formats::sniff(rel, &head).ok_or(PrepareError::Unsupported)?;
         return Err(PrepareError::TooLarge(meta.len()));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.read_to_end(&mut bytes)?;
     drop(file);
-    let format = formats::sniff(rel, &bytes).ok_or(PrepareError::Unsupported)?;
     let modified = meta
         .modified()
         .ok()
@@ -443,7 +462,8 @@ pub fn run(
         if target.is_empty() { 0 } else { on_vault(session, &vault_path, |v| v.count_in_folder(&target))? };
     let mut writer = Writer::new(session, &vault_path, target, dry_run, cancel);
     writer.report.existing_in_target = existing_in_target;
-    writer.report.files = total + scan.page_assets;
+    writer.report.files = total + scan.page_assets + scan.ignored;
+    writer.report.ignored = scan.ignored;
     if scan.page_assets > 0 {
         writer.unsupported.insert(PAGE_ASSETS.into(), scan.page_assets);
     }
@@ -597,6 +617,8 @@ impl<'a> Writer<'a> {
                     let format = if ext.is_empty() { "no extension".to_string() } else { format!(".{ext}") };
                     *self.unsupported.entry(format).or_default() += 1;
                 }
+                // By detected format, not one line per file: an archive holds thousands.
+                Err(PrepareError::UnsupportedDocument(kind)) => *self.unsupported.entry(kind).or_default() += 1,
                 Err(e) => self.skipped.push(
                     false,
                     FileMessage { path: rel.to_string_lossy().replace('\\', "/"), message: e.to_string() },
@@ -843,18 +865,21 @@ mod tests {
 
     #[test]
     fn plan_counts_unsupported_files_and_reports_unreadable_ones() {
-        let files: Vec<PathBuf> = ["a.md", "b.doc", "c", "d.md"].iter().map(PathBuf::from).collect();
+        let files: Vec<PathBuf> = ["a.md", "b.png", "c", "d.md", "e.doc", "f.doc"].iter().map(PathBuf::from).collect();
         let results = vec![
             Ok(prepared("x", "a")),
             Err(PrepareError::Unsupported),
             Err(PrepareError::Unsupported),
             Err(PrepareError::TooLarge(11 * 1_048_576)),
+            Err(PrepareError::UnsupportedDocument("Word document".into())),
+            Err(PrepareError::UnsupportedDocument("Word document".into())),
         ];
         with_writer(false, |w| {
             let batch = w.plan(&files, results);
             assert_eq!(batch.len(), 1);
             assert_eq!(batch[0].folder, "t/x");
-            assert_eq!(w.unsupported.get(".doc"), Some(&1));
+            assert_eq!(w.unsupported.get(".png"), Some(&1));
+            assert_eq!(w.unsupported.get("Word document"), Some(&2));
             assert_eq!(w.unsupported.get("no extension"), Some(&1));
             assert_eq!(w.skipped.count, 1);
             assert_eq!(std::mem::take(&mut w.skipped).into_list()[0].path, "d.md");

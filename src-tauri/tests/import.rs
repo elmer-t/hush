@@ -88,7 +88,7 @@ fn fixture_files_are_cleaned() {
     for rel in &scan.files {
         let p = match import::prepare(source.path(), rel, &rules) {
             Ok(p) => p,
-            Err(PrepareError::Unsupported) => {
+            Err(PrepareError::Unsupported | PrepareError::UnsupportedDocument(_)) => {
                 unsupported.push(rel.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -139,6 +139,82 @@ fn page_folders_with_documents_are_imported() {
         ["Arc.htm", "Arc_files/PandP.jpg", "Arc_files/more/jamie.html", "Arc_files/sitter.html", "page.html"]
     );
     assert_eq!(scan.page_assets, 2, "page_files/ only holds the page's styles and images");
+}
+
+#[test]
+fn system_and_code_files_are_ignored_and_counted() {
+    let source = tempfile::tempdir().unwrap();
+    for file in ["note.txt", "site.css", "app.js", "tools/setup.ini", "tools/data.csv", "Web.html", "Web_files/a.css"] {
+        let path = source.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "body { color: red }").unwrap();
+    }
+    let scan = import::scan(source.path()).unwrap();
+    let files: Vec<String> = scan.files.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(files, ["Web.html", "note.txt", "tools/data.csv"]);
+    assert_eq!((scan.ignored, scan.page_assets), (3, 1), "a page's own stylesheet stays a page asset");
+
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), true);
+    assert_eq!((report.files, report.imported, report.ignored), (7, 3, 3));
+    assert_eq!(report.skipped_count, 0, "ignored files are not listed one by one");
+    assert_eq!(report.unsupported, vec![import::FormatCount { format: "web page assets".into(), count: 1 }]);
+    let report = run(&session, source.path(), false);
+    assert_eq!((report.imported, report.ignored), (3, 3));
+    session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["Web", "data", "note"]))).unwrap();
+}
+
+#[test]
+fn documents_are_judged_by_content_before_extension() {
+    let source = tempfile::tempdir().unwrap();
+    let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+    let files: [(&str, Vec<u8>); 6] = [
+        ("rich.doc", br"{\rtf1\ansi\deff0 Dear Jan,\par the ferry was \b late\b0  again.}".to_vec()),
+        ("plain.doc", b"Dear Jan,\r\n\r\nThe ferry was late again.\r\n".to_vec()),
+        ("page.wps", b"<html><body><p>Works export</p></body></html>".to_vec()),
+        ("real.doc", [ole.as_slice(), &[0u8; 600]].concat()),
+        ("real 2.doc", [ole.as_slice(), &[0u8; 600]].concat()),
+        ("paper.pdf", b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj".to_vec()),
+    ];
+    for (name, bytes) in files {
+        fs::write(source.path().join(name), bytes).unwrap();
+    }
+    let rules: Vec<_> = Rule::defaults().iter().map(|r| r.compile().unwrap()).collect();
+    let rich = import::prepare(source.path(), Path::new("rich.doc"), &rules).unwrap();
+    assert_eq!(rich.title, "rich");
+    assert!(rich.body.contains("the ferry was late again."), "{}", rich.body);
+    assert!(!rich.body.contains("rtf1"), "{}", rich.body);
+    let plain = import::prepare(source.path(), Path::new("plain.doc"), &rules).unwrap();
+    assert!(plain.body.contains("The ferry was late again."), "{}", plain.body);
+    let real = import::prepare(source.path(), Path::new("real.doc"), &rules).unwrap_err();
+    assert_eq!(real.to_string(), "Word document, not supported yet");
+
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), false);
+    assert_eq!(report.imported, 3, "{}", render(&report));
+    assert_eq!(
+        report.unsupported,
+        vec![
+            import::FormatCount { format: "Word document".into(), count: 2 },
+            import::FormatCount { format: "PDF document".into(), count: 1 },
+        ]
+    );
+    assert_eq!(report.skipped_count, 0);
+    session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["page", "plain", "rich"]))).unwrap();
+}
+
+#[test]
+fn a_large_binary_document_is_not_read_whole() {
+    let source = tempfile::tempdir().unwrap();
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    pdf.resize(import::MAX_TEXT_BYTES as usize + 1, 0);
+    fs::write(source.path().join("big.pdf"), pdf).unwrap();
+    fs::write(source.path().join("big.doc"), "line\n".repeat(import::MAX_TEXT_BYTES as usize / 5 + 1)).unwrap();
+    let rules = [];
+    let e = import::prepare(source.path(), Path::new("big.pdf"), &rules).unwrap_err();
+    assert!(matches!(e, PrepareError::UnsupportedDocument(ref k) if k == "PDF document"), "{e}");
+    let e = import::prepare(source.path(), Path::new("big.doc"), &rules).unwrap_err();
+    assert!(matches!(e, PrepareError::TooLarge(_)), "{e}");
 }
 
 #[test]

@@ -73,6 +73,7 @@
         sub: report.unsupported.map((u) => `${u.format} ${u.count.toLocaleString()}`).join(" · ") || "files",
         tone: "",
       },
+      { label: "Ignored", value: report.ignored, sub: "system and code files", tone: "" },
       { label: "Skipped", value: report.skippedCount, sub: "files", tone: "" },
       { label: "Folders", value: report.folderCount, sub: "in the vault", tone: "" },
       { label: "Warnings", value: report.warningCount, sub: "imported with notes", tone: "warn" },

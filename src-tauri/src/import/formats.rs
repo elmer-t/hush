@@ -26,51 +26,41 @@ const CODE: &[(&str, &str)] = &[
     ("tsv", "tsv"),
     ("json", "json"),
     ("xml", "xml"),
-    ("yaml", "yaml"),
-    ("yml", "yaml"),
-    ("toml", "toml"),
-    ("ini", "ini"),
-    ("cfg", "ini"),
-    ("conf", ""),
     ("log", ""),
-    ("css", "css"),
-    ("js", "js"),
-    ("ts", "ts"),
-    ("py", "python"),
-    ("sh", "sh"),
-    ("bat", "bat"),
-    ("cmd", "bat"),
-    ("ps1", "powershell"),
     ("sql", "sql"),
-    ("c", "c"),
-    ("h", "c"),
-    ("cpp", "cpp"),
-    ("cs", "csharp"),
-    ("java", "java"),
-    ("rb", "ruby"),
-    ("php", "php"),
-    ("rs", "rust"),
-    ("go", "go"),
-    ("pl", "perl"),
-    ("vbs", "vb"),
-    ("bas", "vb"),
     ("tex", "latex"),
 ];
 
-/// Formats that are never text, so they are not even opened.
-const BINARY: &[&str] = &[
-    "pdf", "doc", "docx", "dot", "dotx", "docm", "odt", "ott", "wpd", "wps", "pages", "xls", "xlsx", "xlsm", "ods",
-    "numbers", "ppt", "pptx", "odp", "key", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "ico",
-    "svg", "psd", "mp3", "wav", "ogg", "flac", "m4a", "wma", "mp4", "mov", "avi", "mkv", "wmv", "webm", "zip", "rar",
-    "7z", "gz", "tgz", "bz2", "tar", "exe", "dll", "msi", "iso", "epub", "mobi", "azw", "db", "sqlite", "mdb", "accdb",
-    "ttf", "otf", "woff", "woff2", "eot", "swf", "class", "jar", "pst", "msg",
+/// Stylesheets, scripts, source code and configuration: files that belong to a system or
+/// a program, not notes. They are skipped without being opened and counted as one group.
+const IGNORED: &[&str] = &[
+    "css", "js", "ts", "py", "sh", "bat", "cmd", "ps1", "c", "h", "cpp", "cs", "java", "rb", "php", "rs", "go", "pl",
+    "vbs", "bas", "ini", "cfg", "conf", "inf", "cnf", "toml", "yaml", "yml", "sty",
 ];
+
+/// Media, fonts, programs, databases and other formats that are never text, so they
+/// are not even opened.
+const NEVER_OPENED: &[&str] = &[
+    "pages", "xls", "xlsx", "xlsm", "ods", "numbers", "ppt", "pptx", "odp", "key", "png", "jpg", "jpeg", "gif", "bmp",
+    "tif", "tiff", "webp", "heic", "ico", "svg", "psd", "mp3", "wav", "ogg", "flac", "m4a", "wma", "mp4", "mov", "avi",
+    "mkv", "wmv", "webm", "zip", "rar", "7z", "gz", "tgz", "bz2", "tar", "exe", "dll", "msi", "iso", "epub", "mobi",
+    "azw", "db", "sqlite", "mdb", "accdb", "ttf", "otf", "woff", "woff2", "eot", "swf", "class", "jar", "pst", "msg",
+];
+
+/// Document formats. The extension says little: an old `.doc` is often RTF or plain
+/// text. These files are opened and judged by their content.
+const DOCUMENT: &[&str] =
+    &["doc", "dot", "wbk", "wrd", "wps", "wpd", "wri", "pdf", "docx", "dotx", "docm", "odt", "ott"];
+
+const PDF_MAGIC: &[u8] = b"%PDF";
+const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+const OLE_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 
 /// File signatures of binary formats that may hide behind a text extension.
 const MAGIC: &[&[u8]] = &[
-    b"%PDF",
-    b"PK\x03\x04",                       // zip: docx, odt, epub, …
-    b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", // OLE: doc, xls, msg, …
+    PDF_MAGIC,
+    ZIP_MAGIC, // docx, odt, epub, …
+    OLE_MAGIC, // doc, xls, msg, …
     b"\x89PNG",
     b"\xFF\xD8\xFF", // JPEG
     b"GIF8",
@@ -103,7 +93,46 @@ pub fn detect(path: &Path) -> std::io::Result<Option<Format>> {
 
 /// Whether the extension is a format that is never text, so the file needn't be opened.
 pub fn never_text(path: &Path) -> bool {
-    BINARY.contains(&extension(path).as_str())
+    NEVER_OPENED.contains(&extension(path).as_str())
+}
+
+/// Whether the extension is a system or code file: left out without being opened.
+pub fn ignored(path: &Path) -> bool {
+    IGNORED.contains(&extension(path).as_str())
+}
+
+/// The name of the document format behind a file [`sniff`] found not to be text, from
+/// its signature and extension; `head` is the start of the file. `None` when it is not
+/// a document format: such a file is counted by its extension.
+pub fn document_kind(path: &Path, head: &[u8]) -> Option<String> {
+    let ext = extension(path);
+    let ext = ext.as_str();
+    let named = DOCUMENT.contains(&ext);
+    let kind = if head.starts_with(PDF_MAGIC) {
+        "PDF document"
+    } else if head.starts_with(OLE_MAGIC) {
+        match ext {
+            "wps" => "Works document",
+            _ if named => "Word document",
+            _ => "Office document",
+        }
+    } else if head.starts_with(ZIP_MAGIC) && named {
+        match ext {
+            "odt" | "ott" => "OpenDocument text",
+            _ => "Word document (.docx)",
+        }
+    } else if head.starts_with(b"\xFFWPC") {
+        "WordPerfect document"
+    } else if head.starts_with(&[0x31, 0xBE, 0, 0]) || head.starts_with(&[0x32, 0xBE, 0, 0]) {
+        "Windows Write or Word for DOS document"
+    } else if head.starts_with(&[0xDB, 0xA5]) {
+        "Word 2 document"
+    } else if named {
+        return Some(format!("unrecognised .{ext} document"));
+    } else {
+        return None;
+    };
+    Some(kind.to_string())
 }
 
 /// [`detect`] on bytes already read: the start of the file (at least [`SNIFF_BYTES`]
@@ -228,6 +257,44 @@ mod tests {
         assert_eq!(sniff_content(b"{\\rtf1\\ansi"), Format::Rtf);
         assert_eq!(sniff_content(b"\n  <!DOCTYPE HTML>"), Format::Html);
         assert_eq!(sniff_content(b"Dear Jan,"), Format::Text);
+    }
+
+    #[test]
+    fn documents_are_judged_by_content_before_extension() {
+        let doc = Path::new("old/letter.doc");
+        assert_eq!(sniff(doc, b"{\\rtf1\\ansi Dear Jan}"), Some(Format::Rtf));
+        assert_eq!(sniff(doc, b"Dear Jan,\r\nplain text"), Some(Format::Text));
+        assert_eq!(sniff(doc, b"<html><body>x</body></html>"), Some(Format::Html));
+        let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\0\0";
+        assert_eq!(sniff(doc, ole), None);
+        assert_eq!(document_kind(doc, ole).as_deref(), Some("Word document"));
+        assert_eq!(document_kind(Path::new("a.wps"), ole).as_deref(), Some("Works document"));
+        assert_eq!(document_kind(Path::new("a.bin"), ole).as_deref(), Some("Office document"));
+        assert_eq!(document_kind(Path::new("a.txt"), b"%PDF-1.4").as_deref(), Some("PDF document"));
+        assert_eq!(document_kind(Path::new("a.docx"), b"PK\x03\x04").as_deref(), Some("Word document (.docx)"));
+        assert_eq!(document_kind(Path::new("a.odt"), b"PK\x03\x04").as_deref(), Some("OpenDocument text"));
+        assert_eq!(document_kind(Path::new("a.wpd"), b"\xFFWPC\0").as_deref(), Some("WordPerfect document"));
+        assert_eq!(
+            document_kind(Path::new("a.wri"), b"\x31\xBE\0\0\0\xAB").as_deref(),
+            Some("Windows Write or Word for DOS document")
+        );
+        assert_eq!(document_kind(doc, b"\x01\x02\0garbage").as_deref(), Some("unrecognised .doc document"));
+        // Not a document format: counted by extension.
+        assert_eq!(document_kind(Path::new("a.zip2"), b"PK\x03\x04"), None);
+        assert_eq!(document_kind(Path::new("a.dat"), b"\x01\x02\0"), None);
+    }
+
+    #[test]
+    fn system_and_code_files_are_ignored_but_data_is_kept() {
+        for name in ["site.css", "app.JS", "setup.ini", "x.yml", "book.sty", "run.bat"] {
+            assert!(ignored(Path::new(name)), "{name}");
+        }
+        for (name, lang) in [("a.csv", "csv"), ("a.json", "json"), ("a.xml", "xml"), ("a.log", ""), ("a.tex", "latex"), ("a.sql", "sql")] {
+            assert!(!ignored(Path::new(name)), "{name}");
+            assert_eq!(sniff(Path::new(name), b"x"), Some(Format::Code(lang)));
+        }
+        assert!(!ignored(Path::new("notes.txt")) && !ignored(Path::new("README")));
+        assert!(never_text(Path::new("a.png")) && !never_text(Path::new("a.doc")) && !never_text(Path::new("a.pdf")));
     }
 
     #[test]
