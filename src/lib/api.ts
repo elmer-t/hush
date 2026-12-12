@@ -266,6 +266,8 @@ export type ImportReport = {
   samples: { path: string; folder: string; before: string; after: string }[];
   /** Files whose format can't be read yet, most common first. */
   unsupported: { format: string; count: number }[];
+  /** System and code files (stylesheets, scripts, configuration) left out by extension. */
+  ignored: number;
   cancelled: boolean;
 };
 
