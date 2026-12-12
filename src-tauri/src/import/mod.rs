@@ -13,6 +13,7 @@
 //! is only ever read.
 
 mod ansi;
+mod archive;
 pub mod clean;
 mod dates;
 mod doc;
@@ -30,7 +31,7 @@ mod zipfile;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -113,6 +114,12 @@ pub enum PrepareError {
     UnsupportedDocument(String),
     #[error("too large to import as text ({:.1} MB)", *.0 as f64 / 1_048_576.0)]
     TooLarge(u64),
+    /// A system or code file inside an archive: counted, as [`Scan::ignored`] is.
+    #[error("system or code file")]
+    Ignored,
+    /// A file of a saved web page inside an archive: counted, as [`Scan::page_assets`] is.
+    #[error("web page asset")]
+    PageAsset,
     /// A document a reader knows but could not read: damaged, password-protected, ….
     #[error("{0}")]
     Unreadable(String),
@@ -222,27 +229,47 @@ pub struct Progress {
     pub total: usize,
 }
 
+/// A folder tree to scan: a folder on disk, or the directory of an archive.
+pub(crate) trait Tree {
+    /// The names in `dir` (relative to the top, `""` for the top itself), sorted, and
+    /// whether each is a folder.
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<(String, bool)>>;
+}
+
+struct Disk<'a>(&'a Path);
+
+impl Tree for Disk<'_> {
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<(String, bool)>> {
+        let mut entries = fs::read_dir(self.0.join(dir))?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        entries.iter().map(|e| Ok((e.file_name().to_string_lossy().into_owned(), e.file_type()?.is_dir()))).collect()
+    }
+}
+
 /// Finds the files to import, skipping hidden files and folders (such as `.obsidian`).
 pub fn scan(root: &Path) -> std::io::Result<Scan> {
-    fn walk(root: &Path, dir: &Path, scan: &mut Scan, assets: bool) -> std::io::Result<()> {
-        let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        let names: HashSet<String> = entries.iter().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect();
-        for entry in &entries {
-            let name = entry.file_name().to_string_lossy().into_owned();
+    scan_tree(&Disk(root))
+}
+
+/// [`scan`] on any tree.
+pub(crate) fn scan_tree(tree: &dyn Tree) -> std::io::Result<Scan> {
+    fn walk(tree: &dyn Tree, dir: &Path, scan: &mut Scan, assets: bool) -> std::io::Result<()> {
+        let entries = tree.list(dir)?;
+        let names: HashSet<String> = entries.iter().map(|(name, _)| name.to_lowercase()).collect();
+        for (name, is_dir) in &entries {
             if name.starts_with('.') {
                 continue;
             }
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                if assets || !is_page_assets(&name, &names) {
-                    walk(root, &path, scan, assets)?;
+            let path = dir.join(name);
+            if *is_dir {
+                if assets || !is_page_assets(name, &names) {
+                    walk(tree, &path, scan, assets)?;
                     continue;
                 }
                 // Browsers fill `<page>_files` with styles, scripts and images. One that
                 // holds documents is an ordinary folder that happens to have that name.
                 let mut inner = Scan::default();
-                walk(root, &path, &mut inner, false)?;
+                walk(tree, &path, &mut inner, false)?;
                 if inner.files.iter().any(|f| formats::is_document(f)) {
                     scan.files.extend(inner.files);
                     scan.page_assets += inner.page_assets;
@@ -255,13 +282,13 @@ pub fn scan(root: &Path) -> std::io::Result<Scan> {
             } else if formats::ignored(&path) {
                 scan.ignored += 1;
             } else {
-                scan.files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+                scan.files.push(path);
             }
         }
         Ok(())
     }
     let mut scan = Scan::default();
-    walk(root, root, &mut scan, false)?;
+    walk(tree, Path::new(""), &mut scan, false)?;
     Ok(scan)
 }
 
@@ -281,7 +308,38 @@ enum Source {
     Document(document::Document),
 }
 
-/// Reads and converts one file. Pure apart from reading the file.
+/// What one file gave: a note, or why not. `rel` is the file, or for a file out of an
+/// archive the path it would have had if the archive were a folder.
+pub struct Entry {
+    pub rel: PathBuf,
+    pub result: Result<Prepared, PrepareError>,
+}
+
+/// Reads and converts one file, which for an archive (`.zip`, `.gz`) gives an entry
+/// per file inside it.
+pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Vec<Entry> {
+    let kind = formats::extension(rel);
+    if kind != "zip" && kind != "gz" {
+        return vec![Entry { rel: rel.to_path_buf(), result: prepare(root, rel, rules) }];
+    }
+    let opened = File::open(root.join(rel)).and_then(|file| Ok((file.metadata()?, file)));
+    let (meta, file) = match opened {
+        Ok(opened) => opened,
+        Err(e) => return vec![Entry { rel: rel.to_path_buf(), result: Err(e.into()) }],
+    };
+    let mut context = archive::Context::new(rules, modified_ms(&meta));
+    match kind.as_str() {
+        "zip" => archive::expand_zip(rel, file, meta.len(), &mut context),
+        _ => archive::expand_gz(rel, std::io::BufReader::new(file), &mut context),
+    }
+}
+
+fn modified_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or_else(db::now_ms, |d| d.as_millis() as i64)
+}
+
+/// Reads and converts one file. Pure apart from reading the file. An archive is not
+/// a note: see [`prepare_entries`].
 pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepared, PrepareError> {
     if formats::never_text(rel) {
         return Err(PrepareError::Unsupported);
@@ -289,10 +347,24 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     // Opened once: on Windows every open also waits for the virus scanner.
     let mut file = File::open(root.join(rel))?;
     let meta = file.metadata()?;
+    prepare_from(rel, &mut file, meta.len(), modified_ms(&meta), rules)
+}
+
+/// [`prepare`] on a file that is open, or on the bytes of a file out of an archive.
+pub(crate) fn prepare_from<R: Read + Seek>(
+    rel: &Path,
+    file: &mut R,
+    len: u64,
+    modified: i64,
+    rules: &[CompiledRule],
+) -> Result<Prepared, PrepareError> {
+    if formats::never_text(rel) {
+        return Err(PrepareError::Unsupported);
+    }
     // The start first: it tells text from binary, so a Word file or a PDF behind a
     // document extension is not read whole just to be turned down.
     let mut bytes = Vec::with_capacity(formats::SNIFF_BYTES);
-    (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
+    (&mut *file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
     // An `.ans` screen ends in a record with zero bytes, which looks binary.
     let is_ans = formats::extension(rel) == "ans";
     let source = match formats::sniff(rel, &bytes).or(is_ans.then_some(Format::Text)) {
@@ -300,13 +372,13 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
             let wrapped = formats::wrapped(rel, &bytes, format);
             // A message is mostly its attachments: the cap on text is for its text.
             let is_mime = matches!(wrapped, Some(formats::Wrapped::Mail | formats::Wrapped::WebArchive));
-            if is_mime && meta.len() > documents::MAX_SOURCE_BYTES {
-                return Err(PrepareError::Unreadable(documents::source_too_large(meta.len())));
+            if is_mime && len > documents::MAX_SOURCE_BYTES {
+                return Err(PrepareError::Unreadable(documents::source_too_large(len)));
             }
-            if !is_mime && meta.len() > MAX_TEXT_BYTES {
-                return Err(PrepareError::TooLarge(meta.len()));
+            if !is_mime && len > MAX_TEXT_BYTES {
+                return Err(PrepareError::TooLarge(len));
             }
-            bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
+            bytes.reserve((len as usize).saturating_sub(bytes.len()));
             file.read_to_end(&mut bytes)?;
             let converted = match wrapped {
                 Some(formats::Wrapped::Mail) => mail::convert(&bytes, false),
@@ -321,14 +393,14 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
                 Some(Ok(document)) => Source::Document(document),
                 Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
                 // No message in it after all: the text it is.
-                None if meta.len() > MAX_TEXT_BYTES => return Err(PrepareError::TooLarge(meta.len())),
+                None if len > MAX_TEXT_BYTES => return Err(PrepareError::TooLarge(len)),
                 None => {
                     let (original, encoding_warning) = formats::decode(bytes);
                     Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
                 }
             }
         }
-        None => match documents::convert(rel, &bytes, &mut file, meta.len()) {
+        None => match documents::convert(rel, &bytes, file, len) {
             Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
                 return Err(PrepareError::TooLarge(document.markdown.len() as u64));
             }
@@ -342,12 +414,6 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
             }
         },
     };
-    drop(file);
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or_else(db::now_ms, |d| d.as_millis() as i64);
     Ok(finish(rel, modified, rules, source))
 }
 
@@ -622,8 +688,8 @@ pub fn run(
     Ok(report)
 }
 
-/// What [`prepare_batch`] returns: one result per file, in file order.
-type PreparedBatch = Vec<Result<Prepared, PrepareError>>;
+/// What [`prepare_batch`] returns: the entries of each file, in file order.
+type PreparedBatch = Vec<Vec<Entry>>;
 
 /// Prepares `files` a batch at a time and sends each batch to `ready`, until `stopped`
 /// or the receiver is gone.
@@ -695,7 +761,7 @@ impl<'a> Writer<'a> {
                 self.report.cancelled = true;
                 break;
             };
-            self.write_batch(chunk, results)?;
+            self.write_batch(results)?;
             if self.report.cancelled {
                 break;
             }
@@ -705,8 +771,8 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes (or, in a dry run, checks) one batch and adds it to the report.
-    fn write_batch(&mut self, chunk: &[PathBuf], results: PreparedBatch) -> Result<(), ImportError> {
-        let batch = self.plan(chunk, results);
+    fn write_batch(&mut self, results: PreparedBatch) -> Result<(), ImportError> {
+        let batch = self.plan(results);
         let outcomes = if self.dry_run { self.check_all(&batch)? } else { self.insert_all(&batch)? };
         // Only the files written: a cancel can stop partway through a batch.
         for p in &batch[..outcomes.len()] {
@@ -723,27 +789,33 @@ impl<'a> Writer<'a> {
 
     /// The files to write, placed under the target with unique titles. Files that can't
     /// be imported go to the report.
-    fn plan(&mut self, chunk: &[PathBuf], results: PreparedBatch) -> Vec<Prepared> {
-        let mut batch = Vec::with_capacity(chunk.len());
-        for (rel, result) in chunk.iter().zip(results) {
-            match result {
-                Ok(mut p) => {
-                    // After `prepare`, so the default topic stays the source-relative top folder.
-                    p.folder = target_folder(&self.target, &p.folder);
-                    give_unique_title(&mut p, &mut self.planned);
-                    batch.push(p);
+    fn plan(&mut self, results: PreparedBatch) -> Vec<Prepared> {
+        let mut batch = Vec::with_capacity(results.len());
+        for entries in results {
+            // An archive is one file on disk and as many as it holds in the report.
+            self.report.files += entries.len().saturating_sub(1);
+            for Entry { rel, result } in entries {
+                match result {
+                    Ok(mut p) => {
+                        // After `prepare`, so the default topic stays the source-relative top folder.
+                        p.folder = target_folder(&self.target, &p.folder);
+                        give_unique_title(&mut p, &mut self.planned);
+                        batch.push(p);
+                    }
+                    Err(PrepareError::Unsupported) => {
+                        let ext = formats::extension(&rel);
+                        let format = if ext.is_empty() { "no extension".to_string() } else { format!(".{ext}") };
+                        *self.unsupported.entry(format).or_default() += 1;
+                    }
+                    // By detected format, not one line per file: an archive holds thousands.
+                    Err(PrepareError::UnsupportedDocument(kind)) => *self.unsupported.entry(kind).or_default() += 1,
+                    Err(PrepareError::Ignored) => self.report.ignored += 1,
+                    Err(PrepareError::PageAsset) => *self.unsupported.entry(PAGE_ASSETS.into()).or_default() += 1,
+                    Err(e) => self.skipped.push(
+                        false,
+                        FileMessage { path: rel.to_string_lossy().replace('\\', "/"), message: e.to_string() },
+                    ),
                 }
-                Err(PrepareError::Unsupported) => {
-                    let ext = formats::extension(rel);
-                    let format = if ext.is_empty() { "no extension".to_string() } else { format!(".{ext}") };
-                    *self.unsupported.entry(format).or_default() += 1;
-                }
-                // By detected format, not one line per file: an archive holds thousands.
-                Err(PrepareError::UnsupportedDocument(kind)) => *self.unsupported.entry(kind).or_default() += 1,
-                Err(e) => self.skipped.push(
-                    false,
-                    FileMessage { path: rel.to_string_lossy().replace('\\', "/"), message: e.to_string() },
-                ),
             }
         }
         batch
@@ -878,16 +950,16 @@ fn largest_folders(folders: BTreeMap<String, usize>) -> Vec<FolderCount> {
     all
 }
 
-/// [`prepare`] on `threads` threads, in file order. `None` when `stopped` said so first.
+/// [`prepare_entries`] on `threads` threads, in file order. `None` when `stopped` said so first.
 fn prepare_batch(
     source: &Path,
     files: &[PathBuf],
     rules: &[CompiledRule],
     threads: usize,
     stopped: &(dyn Fn() -> bool + Sync),
-) -> Option<Vec<Result<Prepared, PrepareError>>> {
+) -> Option<PreparedBatch> {
     let next = AtomicUsize::new(0);
-    let mut results: Vec<(usize, Result<Prepared, PrepareError>)> = std::thread::scope(|s| {
+    let mut results: Vec<(usize, Vec<Entry>)> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads.min(files.len()))
             .map(|_| {
                 s.spawn(|| {
@@ -897,7 +969,7 @@ fn prepare_batch(
                         if i >= files.len() || stopped() {
                             return done;
                         }
-                        done.push((i, prepare(source, &files[i], rules)));
+                        done.push((i, prepare_entries(source, &files[i], rules)));
                     }
                 })
             })
@@ -995,9 +1067,19 @@ mod tests {
             Err(PrepareError::UnsupportedDocument("Word document".into())),
             Err(PrepareError::UnsupportedDocument("Word document".into())),
         ];
+        // The last file is an archive: three entries for one file on disk.
+        let mut results: PreparedBatch =
+            files.into_iter().zip(results).map(|(rel, result)| vec![Entry { rel, result }]).collect();
+        results.push(vec![
+            Entry { rel: "g/note.md".into(), result: Ok(prepared("g", "note")) },
+            Entry { rel: "g.zip".into(), result: Err(PrepareError::Ignored) },
+            Entry { rel: "g.zip".into(), result: Err(PrepareError::PageAsset) },
+        ]);
         with_writer(false, |w| {
-            let batch = w.plan(&files, results);
-            assert_eq!(batch.len(), 1);
+            let batch = w.plan(results);
+            assert_eq!(batch.len(), 2);
+            assert_eq!((w.report.files, w.report.ignored), (2, 1), "the two entries beyond the archive itself");
+            assert_eq!(w.unsupported.get(PAGE_ASSETS), Some(&1));
             assert_eq!(batch[0].folder, "t/x");
             assert_eq!(w.unsupported.get(".png"), Some(&1));
             assert_eq!(w.unsupported.get("Word document"), Some(&2));

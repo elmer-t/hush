@@ -43,7 +43,7 @@ const IGNORED: &[&str] = &[
 const NEVER_OPENED: &[&str] = &[
     "pages", "xls", "xlsx", "xlsm", "ods", "numbers", "ppt", "pptx", "odp", "key", "png", "jpg", "jpeg", "gif", "bmp",
     "tif", "tiff", "webp", "heic", "ico", "svg", "psd", "mp3", "wav", "ogg", "flac", "m4a", "wma", "mp4", "mov", "avi",
-    "mkv", "wmv", "webm", "zip", "rar", "7z", "gz", "tgz", "bz2", "tar", "exe", "dll", "msi", "iso", "epub", "mobi",
+    "mkv", "wmv", "webm", "rar", "7z", "tgz", "bz2", "tar", "exe", "dll", "msi", "iso", "epub", "mobi",
     "azw", "db", "sqlite", "mdb", "accdb", "ttf", "otf", "woff", "woff2", "eot", "swf", "class", "jar", "pst", "msg",
 ];
 
