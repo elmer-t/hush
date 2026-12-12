@@ -10,6 +10,13 @@ pub struct Document {
     /// When the document says it was created, in ms since the epoch.
     pub created_at: Option<i64>,
     pub warnings: Vec<String>,
+    /// A title the document gives itself, for when the file name says nothing.
+    pub title: Option<String>,
+    /// Frontmatter fields for the note, such as a message's subject and sender.
+    pub fields: Vec<(&'static str, String)>,
+    /// Whether `fields` and `created_at` go before what an import rule finds in the
+    /// text: true for a message, whose headers say who wrote it and when.
+    pub fields_win: bool,
 }
 
 /// A stretch of text with one formatting.

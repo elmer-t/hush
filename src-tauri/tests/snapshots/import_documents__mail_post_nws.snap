@@ -1,0 +1,13 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: mail
+subject: "Re: Vlieland in maart"
+author: skipper@example.org
+author_email: skipper@example.org
+---
+> Vaart de boot in maart?
+
+Ja, elke dag om zeven uur. Het café is open.

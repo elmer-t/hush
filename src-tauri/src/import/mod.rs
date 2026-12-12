@@ -12,6 +12,7 @@
 //! what would happen; a real run also writes the notes in batches. The source folder
 //! is only ever read.
 
+mod ansi;
 pub mod clean;
 mod dates;
 mod doc;
@@ -19,6 +20,7 @@ mod document;
 mod documents;
 mod docx;
 pub mod formats;
+mod mail;
 mod odt;
 mod pdf;
 mod rtf;
@@ -291,15 +293,40 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     // document extension is not read whole just to be turned down.
     let mut bytes = Vec::with_capacity(formats::SNIFF_BYTES);
     (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
-    let source = match formats::sniff(rel, &bytes) {
+    // An `.ans` screen ends in a record with zero bytes, which looks binary.
+    let is_ans = formats::extension(rel) == "ans";
+    let source = match formats::sniff(rel, &bytes).or(is_ans.then_some(Format::Text)) {
         Some(format) => {
-            if meta.len() > MAX_TEXT_BYTES {
+            let wrapped = formats::wrapped(rel, &bytes, format);
+            // A message is mostly its attachments: the cap on text is for its text.
+            let is_mime = matches!(wrapped, Some(formats::Wrapped::Mail | formats::Wrapped::WebArchive));
+            if is_mime && meta.len() > documents::MAX_SOURCE_BYTES {
+                return Err(PrepareError::Unreadable(documents::source_too_large(meta.len())));
+            }
+            if !is_mime && meta.len() > MAX_TEXT_BYTES {
                 return Err(PrepareError::TooLarge(meta.len()));
             }
             bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
             file.read_to_end(&mut bytes)?;
-            let (original, encoding_warning) = formats::decode(bytes);
-            Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
+            let converted = match wrapped {
+                Some(formats::Wrapped::Mail) => mail::convert(&bytes, false),
+                Some(formats::Wrapped::WebArchive) => mail::convert(&bytes, true),
+                Some(formats::Wrapped::Ansi) => Some(ansi::convert(&bytes)),
+                None => None,
+            };
+            match converted {
+                Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
+                    return Err(PrepareError::TooLarge(document.markdown.len() as u64));
+                }
+                Some(Ok(document)) => Source::Document(document),
+                Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
+                // No message in it after all: the text it is.
+                None if meta.len() > MAX_TEXT_BYTES => return Err(PrepareError::TooLarge(meta.len())),
+                None => {
+                    let (original, encoding_warning) = formats::decode(bytes);
+                    Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
+                }
+            }
         }
         None => match documents::convert(rel, &bytes, &mut file, meta.len()) {
             Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
@@ -326,19 +353,23 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
 
 /// The note for a file that was read: title, folder, rules, frontmatter and dates.
 fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> Prepared {
-    let (format, original, text, mut warnings, document_created) = match source {
+    let (format, original, text, mut warnings, document) = match source {
         Source::Text { format, original, mut warnings } => {
             let text = to_text(format, &original, &mut warnings);
-            (Some(format), original, text, warnings, None)
+            (Some(format), original, text, warnings, document::Document::default())
         }
         // There is no text "before": the source is not text.
-        Source::Document(d) => (None, String::new(), d.markdown, d.warnings, d.created_at),
+        Source::Document(mut d) => {
+            (None, String::new(), std::mem::take(&mut d.markdown), std::mem::take(&mut d.warnings), d)
+        }
     };
     let has_frontmatter = matches!(format, Some(Format::Markdown | Format::Text));
 
     let path = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let folder = markdown::normalize_folder(&rel.parent().map(|p| p.to_string_lossy()).unwrap_or_default());
     let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // A reader's Markdown has no frontmatter of its own: a first line of dashes is text.
+    let text = if format.is_none() && text.starts_with("---") { format!("\\{text}") } else { text };
 
     let (yaml, content_start) = match markdown::split_frontmatter(&text).filter(|_| has_frontmatter) {
         Some((yaml, end)) => {
@@ -352,7 +383,14 @@ fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> 
     let found = rules::apply(rules, &RuleInput { file_name: &stem, frontmatter: yaml, content: &text[content_start..] });
     warnings.extend(found.warnings.iter().cloned());
 
-    let title = sanitize_title(if found.file_name.is_empty() { &stem } else { &found.file_name }, &mut warnings);
+    // A message called `00012.eml` is better known by its subject. The rules and the
+    // date in the name went by the real file name.
+    let named = if found.file_name.is_empty() { &stem } else { &found.file_name };
+    let named = match &document.title {
+        Some(title) if says_nothing(named) => title,
+        _ => named,
+    };
+    let title = sanitize_title(named, &mut warnings);
     let content = match format {
         Some(Format::Code(lang)) => formats::fenced(&found.content, lang),
         Some(_) => {
@@ -364,8 +402,27 @@ fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> 
         None => found.content.clone(),
     };
 
-    let (body, parsed) = with_found_fields(&text[..content_start], &content, &found, &folder);
-    let (created_at, created_from) = created_date(&found, &parsed, &stem, document_created, modified);
+    let (mut body, parsed) = with_found_fields(&text[..content_start], &content, &found, &folder);
+    let own = |key: &str| document.fields.iter().any(|(k, _)| *k == key);
+    if document.fields_win && own("author") && !own(AUTHOR_EMAIL_KEY) {
+        // A rule's address belongs to the rule's author, not to this one.
+        body = markdown::set_frontmatter_field(&body, AUTHOR_EMAIL_KEY, &[]);
+    }
+    for (key, value) in document.fields {
+        // What a rule found for the same field stays, unless the document knows better.
+        if document.fields_win || !markdown::frontmatter_has_field(&body, key) {
+            body = markdown::set_frontmatter_field(&body, key, &[value]);
+        }
+    }
+    let (created_at, created_from) = match document.created_at {
+        Some(ms) if document.fields_win => {
+            if found.created_at.is_some() {
+                body = markdown::set_frontmatter_field(&body, "created", &[dates::format_date(ms)]);
+            }
+            (ms, CreatedFrom::Document)
+        }
+        document_created => created_date(&found, &parsed, &stem, document_created, modified),
+    };
 
     Prepared {
         path,
@@ -454,6 +511,15 @@ fn created_date(
     } else {
         (modified, CreatedFrom::Modified)
     }
+}
+
+/// Whether a file name is a number or a stock name, so that a document's own title
+/// makes the better one: `00012`, `3fa9c2e1`, `message`, `msg-12`.
+fn says_nothing(stem: &str) -> bool {
+    let letters: String = stem.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).collect();
+    // An id in hex: one word of at least six hex digits, a digit among them.
+    let hex = stem.len() >= 6 && stem.chars().all(|c| c.is_ascii_hexdigit()) && stem.chars().any(|c| c.is_ascii_digit());
+    letters.is_empty() || hex || matches!(letters.as_str(), "msg" | "message" | "mail" | "email" | "noname" | "untitled" | "unknown")
 }
 
 /// Replaces characters titles can't hold (they would break links or paths).

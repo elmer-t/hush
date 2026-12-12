@@ -99,7 +99,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Document, String> {
         // Not the start of frontmatter.
         markdown.insert(0, '\\');
     }
-    Ok(Document { markdown, created_at: created(&pdf), warnings })
+    Ok(Document { markdown, created_at: created(&pdf), warnings, ..Default::default() })
 }
 
 /// The deepest nesting of arrays and dictionaries in one object, counted on the raw

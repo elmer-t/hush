@@ -1,0 +1,36 @@
+Content-Type: multipart/related; type="text/html";
+ boundary="===============6064401502765917233=="
+MIME-Version: 1.0
+From: <Saved by Microsoft Internet Explorer 5>
+Subject: Harbour office
+Date: Sun, 14 Mar 2004 12:00:00 +0100
+MIME-Version: 1.0
+X-MimeOLE: Produced By Microsoft MimeOLE V6.00.2800.1106
+
+--===============6064401502765917233==
+Content-Type: text/html; charset="windows-1252"
+MIME-Version: 1.0
+Content-Transfer-Encoding: quoted-printable
+Content-Location: http://example.com/harbour.html
+
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN">
+<HTML><HEAD><TITLE>Harbour office</TITLE>
+<META http-equiv=3DContent-Type content=3D"text/html; charset=3Dwindows-125=
+2"></HEAD>
+<BODY><H1>Harbour office</H1>
+<P>Opening hours of the caf=E9: six to nine. Prices from =804,50.</P>
+<P><IMG src=3D"http://example.com/quay.png" alt=3D"The quay"></P>
+<TABLE><TR><TH>Day</TH><TH>Departure</TH></TR><TR><TD>Monday</TD><TD>09:00<=
+/TD></TR></TABLE>
+</BODY></HTML>
+
+--===============6064401502765917233==
+Content-Type: image/png
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Location: http://example.com/quay.png
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6
+kgAAAABJRU5ErkJggg==
+
+--===============6064401502765917233==--

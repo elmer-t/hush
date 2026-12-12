@@ -1,0 +1,16 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: mail
+---
+# Harbour office
+
+Opening hours of the café: six to nine. Prices from €4,50.
+
+![The quay](http://example.com/quay.png)
+
+| Day | Departure |
+| ------ | --------- |
+| Monday | 09:00 |

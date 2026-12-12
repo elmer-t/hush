@@ -55,7 +55,7 @@ pub fn convert(zip: &mut Archive<impl Read + Seek>) -> Result<Document, String> 
         .ok()
         .flatten()
         .and_then(|meta| meta.descendant("meta:creation-date").and_then(|d| parse_document_date(&d.text())));
-    Ok(Document { markdown: document::render(&blocks), created_at, warnings: Vec::new() })
+    Ok(Document { markdown: document::render(&blocks), created_at, ..Default::default() })
 }
 
 /// What the styles of a document say that Markdown can keep.

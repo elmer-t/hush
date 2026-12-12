@@ -1,0 +1,20 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: mail
+subject: Ferry times for the café crew
+author: Jan de Vries
+author_email: jan@example.org
+---
+Hi Piet,
+
+The ferry leaves at **seven**; the café opens at six. Zażółć gęślą jaźń.
+
+- Monday 09:00
+- Tuesday 10:30
+
+See [the ferry site](https://example.com/ferry).
+
+**Attachments (not imported):** timetable 2004.pdf, quay.png
