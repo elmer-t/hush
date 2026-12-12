@@ -144,37 +144,50 @@ fn page_folders_with_documents_are_imported() {
 #[test]
 fn system_and_code_files_are_ignored_and_counted() {
     let source = tempfile::tempdir().unwrap();
-    for file in ["note.txt", "site.css", "app.js", "tools/setup.ini", "tools/data.csv", "Web.html", "Web_files/a.css"] {
+    for file in [
+        "note.txt",
+        "site.css",
+        "app.js",
+        "tools/setup.ini",
+        "tools/data.csv",
+        "Web.html",
+        "Web_files/a.css",
+        // A `_files` folder that holds documents is an ordinary folder.
+        "Arc.htm",
+        "Arc_files/letter.txt",
+        "Arc_files/print.css",
+    ] {
         let path = source.path().join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "body { color: red }").unwrap();
     }
     let scan = import::scan(source.path()).unwrap();
     let files: Vec<String> = scan.files.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
-    assert_eq!(files, ["Web.html", "note.txt", "tools/data.csv"]);
-    assert_eq!((scan.ignored, scan.page_assets), (3, 1), "a page's own stylesheet stays a page asset");
+    assert_eq!(files, ["Arc.htm", "Arc_files/letter.txt", "Web.html", "note.txt", "tools/data.csv"]);
+    assert_eq!((scan.ignored, scan.page_assets), (4, 1), "a page's own stylesheet stays a page asset");
 
     let (_dir, session) = unlocked();
     let report = run(&session, source.path(), true);
-    assert_eq!((report.files, report.imported, report.ignored), (7, 3, 3));
+    assert_eq!((report.files, report.imported, report.ignored), (10, 5, 4));
     assert_eq!(report.skipped_count, 0, "ignored files are not listed one by one");
     assert_eq!(report.unsupported, vec![import::FormatCount { format: "web page assets".into(), count: 1 }]);
     let report = run(&session, source.path(), false);
-    assert_eq!((report.imported, report.ignored), (3, 3));
-    session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["Web", "data", "note"]))).unwrap();
+    assert_eq!((report.imported, report.ignored), (5, 4));
+    session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["Arc", "Web", "data", "letter", "note"]))).unwrap();
 }
 
 #[test]
 fn documents_are_judged_by_content_before_extension() {
     let source = tempfile::tempdir().unwrap();
     let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
-    let files: [(&str, Vec<u8>); 6] = [
+    let files: [(&str, Vec<u8>); 7] = [
         ("rich.doc", br"{\rtf1\ansi\deff0 Dear Jan,\par the ferry was \b late\b0  again.}".to_vec()),
         ("plain.doc", b"Dear Jan,\r\n\r\nThe ferry was late again.\r\n".to_vec()),
         ("page.wps", b"<html><body><p>Works export</p></body></html>".to_vec()),
         ("real.doc", [ole.as_slice(), &[0u8; 600]].concat()),
         ("real 2.doc", [ole.as_slice(), &[0u8; 600]].concat()),
         ("paper.pdf", b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj".to_vec()),
+        ("empty.doc", Vec::new()),
     ];
     for (name, bytes) in files {
         fs::write(source.path().join(name), bytes).unwrap();
@@ -197,6 +210,7 @@ fn documents_are_judged_by_content_before_extension() {
         vec![
             import::FormatCount { format: "Word document".into(), count: 2 },
             import::FormatCount { format: "PDF document".into(), count: 1 },
+            import::FormatCount { format: "unrecognised .doc document".into(), count: 1 },
         ]
     );
     assert_eq!(report.skipped_count, 0);

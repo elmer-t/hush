@@ -268,7 +268,7 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     let meta = file.metadata()?;
     // The start first: it tells text from binary, so a Word file or a PDF behind a
     // document extension is not read whole just to be turned down.
-    let mut bytes = Vec::with_capacity((meta.len().min(MAX_TEXT_BYTES) as usize).max(formats::SNIFF_BYTES));
+    let mut bytes = Vec::with_capacity(formats::SNIFF_BYTES);
     (&mut file).take(formats::SNIFF_BYTES as u64).read_to_end(&mut bytes)?;
     let Some(format) = formats::sniff(rel, &bytes) else {
         return Err(match formats::document_kind(rel, &bytes) {
@@ -279,6 +279,7 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     if meta.len() > MAX_TEXT_BYTES {
         return Err(PrepareError::TooLarge(meta.len()));
     }
+    bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
     file.read_to_end(&mut bytes)?;
     drop(file);
     let modified = meta

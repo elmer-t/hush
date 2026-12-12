@@ -14,7 +14,7 @@ pub enum Format {
     /// A whole HTML document.
     Html,
     Rtf,
-    /// Data or code, kept verbatim in a fenced code block with this language.
+    /// Data, kept verbatim in a fenced code block with this language.
     Code(&'static str),
 }
 
@@ -55,6 +55,9 @@ const DOCUMENT: &[&str] =
 const PDF_MAGIC: &[u8] = b"%PDF";
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const OLE_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+const WORDPERFECT_MAGIC: &[u8] = b"\xFFWPC";
+const WRITE_MAGIC: [&[u8]; 2] = [&[0x31, 0xBE, 0, 0], &[0x32, 0xBE, 0, 0]];
+const WORD2_MAGIC: &[u8] = &[0xDB, 0xA5];
 
 /// File signatures of binary formats that may hide behind a text extension.
 const MAGIC: &[&[u8]] = &[
@@ -107,30 +110,33 @@ pub fn ignored(path: &Path) -> bool {
 pub fn document_kind(path: &Path, head: &[u8]) -> Option<String> {
     let ext = extension(path);
     let ext = ext.as_str();
-    let named = DOCUMENT.contains(&ext);
+    let document_ext = DOCUMENT.contains(&ext);
     let kind = if head.starts_with(PDF_MAGIC) {
         "PDF document"
     } else if head.starts_with(OLE_MAGIC) {
+        // The container says "Office", not which program: the extension has to.
         match ext {
+            "doc" | "dot" | "wbk" | "wrd" => "Word document",
             "wps" => "Works document",
-            _ if named => "Word document",
             _ => "Office document",
         }
-    } else if head.starts_with(ZIP_MAGIC) && named {
-        match ext {
-            "odt" | "ott" => "OpenDocument text",
-            _ => "Word document (.docx)",
-        }
-    } else if head.starts_with(b"\xFFWPC") {
-        "WordPerfect document"
-    } else if head.starts_with(&[0x31, 0xBE, 0, 0]) || head.starts_with(&[0x32, 0xBE, 0, 0]) {
-        "Windows Write or Word for DOS document"
-    } else if head.starts_with(&[0xDB, 0xA5]) {
-        "Word 2 document"
-    } else if named {
-        return Some(format!("unrecognised .{ext} document"));
-    } else {
+    } else if !document_ext {
+        // The signatures below are too short to trust behind any other extension.
         return None;
+    } else if head.starts_with(ZIP_MAGIC) {
+        match ext {
+            "docx" | "dotx" | "docm" => "Word document (.docx)",
+            "odt" | "ott" => "OpenDocument text",
+            _ => "zipped document",
+        }
+    } else if head.starts_with(WORDPERFECT_MAGIC) {
+        "WordPerfect document"
+    } else if WRITE_MAGIC.iter().any(|m| head.starts_with(m)) {
+        "Windows Write or Word for DOS document"
+    } else if head.starts_with(WORD2_MAGIC) {
+        "Word 2 document"
+    } else {
+        return Some(format!("unrecognised .{ext} document"));
     };
     Some(kind.to_string())
 }
@@ -146,6 +152,11 @@ pub fn sniff(path: &Path, bytes: &[u8]) -> Option<Format> {
         return None;
     }
     let ext = extension(path);
+    // An empty file is an empty note, except behind a document extension: there it
+    // is a document that lost its content.
+    if head.is_empty() && DOCUMENT.contains(&ext.as_str()) {
+        return None;
+    }
     Some(match ext.as_str() {
         e if MARKDOWN.contains(&e) => Format::Markdown,
         e if HTML.contains(&e) => Format::Html,
@@ -265,11 +276,19 @@ mod tests {
         assert_eq!(sniff(doc, b"{\\rtf1\\ansi Dear Jan}"), Some(Format::Rtf));
         assert_eq!(sniff(doc, b"Dear Jan,\r\nplain text"), Some(Format::Text));
         assert_eq!(sniff(doc, b"<html><body>x</body></html>"), Some(Format::Html));
-        let ole = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\0\0";
+        let ole = OLE_MAGIC;
         assert_eq!(sniff(doc, ole), None);
+        assert_eq!(sniff(doc, &ole[..5]), None, "truncated");
+        assert_eq!(sniff(doc, b""), None, "an empty document is not an empty note");
+        assert_eq!(document_kind(doc, b"").as_deref(), Some("unrecognised .doc document"));
+        assert_eq!(sniff(Path::new("empty.txt"), b""), Some(Format::Text));
         assert_eq!(document_kind(doc, ole).as_deref(), Some("Word document"));
         assert_eq!(document_kind(Path::new("a.wps"), ole).as_deref(), Some("Works document"));
         assert_eq!(document_kind(Path::new("a.bin"), ole).as_deref(), Some("Office document"));
+        assert_eq!(document_kind(Path::new("a.wpd"), ole).as_deref(), Some("Office document"));
+        assert_eq!(document_kind(doc, b"PK\x03\x04").as_deref(), Some("zipped document"));
+        assert_eq!(document_kind(Path::new("a.dat"), b"\xDB\xA5\0\0"), None, "short signatures need a document extension");
+        assert_eq!(document_kind(Path::new("a.dot"), b"\xDB\xA5\0\0").as_deref(), Some("Word 2 document"));
         assert_eq!(document_kind(Path::new("a.txt"), b"%PDF-1.4").as_deref(), Some("PDF document"));
         assert_eq!(document_kind(Path::new("a.docx"), b"PK\x03\x04").as_deref(), Some("Word document (.docx)"));
         assert_eq!(document_kind(Path::new("a.odt"), b"PK\x03\x04").as_deref(), Some("OpenDocument text"));
