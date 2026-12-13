@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex as BytesRegex;
 
 use super::book::{Book, Chapter, MAX_CHAPTERS, MAX_HTML_NESTING, chapter_link, cut, nesting, outside_code, single_blank_lines, without_images};
-use super::{clean, formats};
+use super::{Route, clean, formats};
 
 /// The extensions these books go by. The header decides what a file is.
 pub const EXTENSIONS: &[&str] = &["mobi", "azw", "azw3", "prc", "pdb"];
@@ -60,12 +60,13 @@ pub fn kind(head: &[u8]) -> Kind {
 /// [`Kind::PalmDoc`], or why it cannot be read.
 #[cfg(test)]
 fn read(bytes: &[u8]) -> Result<Book, String> {
-    read_counted(bytes, &mut 0)
+    read_counted(bytes, &mut 0).map(|(_, book)| book)
 }
 
 /// [`read`], adding to `unpacked` the bytes of text the book unpacked to, also when
-/// it is refused after that.
-pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<Book, String> {
+/// it is refused after that. With the book comes what it was read as: plain PalmDoc
+/// text, a Mobipocket book or a KF8 book.
+pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<(Route, Book), String> {
     let damaged = |what: &str| format!("damaged or not a readable e-book ({what})");
     let database = Database::open(bytes).ok_or_else(|| damaged("its list of records is cut off"))?;
     let first = database.record(0).ok_or_else(|| damaged("its first record is missing or cut off"))?;
@@ -90,10 +91,12 @@ pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<Book, String> {
         let text = header.decode(&text).replace("\r\n", "\n");
         let markdown = single_blank_lines(&if text.contains("\n\n") { text } else { text.replace('\n', "\n\n") });
         let fields = name.iter().map(|name| ("book", cut(name))).collect();
-        return Ok(Book { title: name, fields, chapters: vec![Chapter { title: None, markdown }], ..Default::default() });
+        let book = Book { title: name, fields, chapters: vec![Chapter { title: None, markdown }], ..Default::default() };
+        return Ok((Route::Palm, book));
     }
     let mut book = metadata(first, &header, name);
-    let chapters = if header.version >= 8 { kf8_chapters(&database, &text) } else { mobi_chapters(&text) };
+    let route = if header.version >= 8 { Route::Kf8 } else { Route::Mobipocket };
+    let chapters = if route == Route::Kf8 { kf8_chapters(&database, &text) } else { mobi_chapters(&text) };
     if chapters.len() > MAX_CHAPTERS {
         return Err(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", chapters.len()));
     }
@@ -111,7 +114,7 @@ pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<Book, String> {
     if deep > 0 {
         book.warnings.push(format!("{deep} chapters have tags nested deeper than {MAX_HTML_NESTING} and were left out"));
     }
-    Ok(book)
+    Ok((route, book))
 }
 
 /// A Palm database: a header, a list of record offsets, and the records.

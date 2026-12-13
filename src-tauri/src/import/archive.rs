@@ -11,7 +11,7 @@ use std::path::Path;
 use super::documents::MAX_SOURCE_BYTES;
 use super::rules::CompiledRule;
 use super::zipfile::{self, Archive};
-use super::{Entry, PrepareError, Tree, book, docx, epub, formats, mobi, odt, prepare_from, scan_tree};
+use super::{Entry, PrepareError, Route, Tree, book, docx, epub, file_name, formats, mobi, odt, origin, prepare_from, scan_tree};
 
 /// Entries (files and folders) an archive on disk may hold, archives inside it included.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -45,11 +45,14 @@ pub struct Context<'a> {
     pub ignored: usize,
     /// Files of saved web pages left out, as [`super::Scan::page_assets`].
     pub page_assets: usize,
+    /// The names of the archives being read, outermost first: where a note read now
+    /// came from, before its own file name.
+    pub archives: Vec<String>,
 }
 
 impl<'a> Context<'a> {
     pub fn new(rules: &'a [CompiledRule], modified: i64) -> Self {
-        Self { rules, modified, depth: 1, budget: MAX_UNPACKED_BYTES, entries: MAX_ENTRIES, ignored: 0, page_assets: 0 }
+        Self { rules, modified, depth: 1, budget: MAX_UNPACKED_BYTES, entries: MAX_ENTRIES, ignored: 0, page_assets: 0, archives: Vec::new() }
     }
 }
 
@@ -64,8 +67,16 @@ pub fn is_archive(rel: &Path) -> bool {
 }
 
 /// The notes of a Kindle or Palm book at `rel`, whose whole file is `bytes`: a
-/// folder of chapters, or one entry when it is no book or cannot be read.
-pub fn expand_palm(rel: &Path, bytes: &[u8], modified: i64, rules: &[CompiledRule], unpacked: &mut u64) -> Vec<Entry> {
+/// folder of chapters, or one entry when it is no book or cannot be read. `archives`
+/// are the archives the book is in, as for [`prepare_from`].
+pub fn expand_palm(
+    rel: &Path,
+    archives: &[String],
+    bytes: &[u8],
+    modified: i64,
+    rules: &[CompiledRule],
+    unpacked: &mut u64,
+) -> Vec<Entry> {
     let one = |result| vec![Entry { rel: rel.to_path_buf(), result }];
     match mobi::kind(bytes) {
         // `.pdb` and `.prc` are names of other things too (debug symbols, Palm
@@ -75,7 +86,9 @@ pub fn expand_palm(rel: &Path, bytes: &[u8], modified: i64, rules: &[CompiledRul
         mobi::Kind::Other => vec![skip(rel, "damaged or not a readable e-book (it does not start as a Kindle book does)")],
         mobi::Kind::Unread(format) => one(Err(PrepareError::UnsupportedDocument(format.into()))),
         mobi::Kind::Mobi | mobi::Kind::PalmDoc => match mobi::read_counted(bytes, unpacked) {
-            Ok(book) => book::entries(rel, &formats::extension(rel), book, modified, rules),
+            Ok((route, book)) => {
+                book::entries(rel, &formats::extension(rel), route, &origin(archives, rel), book, modified, rules)
+            }
             Err(reason) => vec![skip(rel, reason)],
         },
     }
@@ -86,7 +99,10 @@ pub fn expand_palm(rel: &Path, bytes: &[u8], modified: i64, rules: &[CompiledRul
 /// import. A zip that is a Word or OpenDocument file is that document.
 pub fn expand_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Context) -> Vec<Entry> {
     let counted = (context.ignored, context.page_assets);
-    match read_zip(rel, reader, len, context) {
+    let outer = context.archives.len();
+    let read = read_zip(rel, reader, len, context);
+    context.archives.truncate(outer);
+    match read {
         Ok(entries) => entries,
         Err(reason) => {
             // Refused whole: what was counted inside it does not count either.
@@ -102,7 +118,8 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
     if epub::is_epub(&zip) {
         // A book, also behind a `.zip` name: a folder of its chapters.
         let book = epub::read(&mut zip, &mut context.budget)?;
-        return Ok(book::entries(rel, "epub", book, context.modified, context.rules));
+        let origin = origin(&context.archives, rel);
+        return Ok(book::entries(rel, "epub", Route::Epub, &origin, book, context.modified, context.rules));
     }
     if formats::extension(rel) == "epub" {
         return Err("damaged or not an EPUB book (no container file)".into());
@@ -110,7 +127,7 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
     if docx::is_docx(&mut zip) || odt::is_odt(&mut zip) {
         let mut reader = zip.into_inner();
         let result = match reader.seek(SeekFrom::Start(0)) {
-            Ok(_) => prepare_from(rel, &mut reader, len, context.modified, context.rules),
+            Ok(_) => prepare_from(rel, &context.archives, &mut reader, len, context.modified, context.rules),
             Err(e) => Err(e.into()),
         };
         return Ok(vec![Entry { rel: rel.to_path_buf(), result }]);
@@ -156,6 +173,8 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
         return Err(format!("unpacks to {} times its size; up to {MAX_RATIO} times is read", unpacked / packed));
     }
 
+    // Popped by [`expand_zip`], also when the archive is refused halfway.
+    context.archives.push(file_name(rel));
     let mut out = Vec::new();
     for file in &scan.files {
         let inner = folder.join(file);
@@ -219,7 +238,10 @@ pub fn expand_gz<R: Read>(rel: &Path, reader: R, context: &mut Context) -> Vec<E
     }
     context.budget -= bytes.len() as u64;
     let modified = context.modified;
-    expand_bytes(&inner, bytes, modified, context)
+    context.archives.push(file_name(rel));
+    let entries = expand_bytes(&inner, bytes, modified, context);
+    context.archives.pop();
+    entries
 }
 
 /// One file out of an archive, last changed at `modified`: an archive itself, or a
@@ -227,7 +249,7 @@ pub fn expand_gz<R: Read>(rel: &Path, reader: R, context: &mut Context) -> Vec<E
 fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context) -> Vec<Entry> {
     let len = bytes.len() as u64;
     if !is_archive(rel) {
-        let result = prepare_from(rel, &mut Cursor::new(bytes), len, modified, context.rules);
+        let result = prepare_from(rel, &context.archives, &mut Cursor::new(bytes), len, modified, context.rules);
         return vec![Entry { rel: rel.to_path_buf(), result }];
     }
     let kind = formats::extension(rel);
@@ -238,7 +260,7 @@ fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context
         // The text of the book counts towards what the archive may unpack to, also
         // when the book is refused after unpacking.
         let mut unpacked = 0;
-        let entries = expand_palm(rel, &bytes, modified, context.rules, &mut unpacked);
+        let entries = expand_palm(rel, &context.archives, &bytes, modified, context.rules, &mut unpacked);
         context.budget = context.budget.saturating_sub(unpacked);
         return entries;
     }

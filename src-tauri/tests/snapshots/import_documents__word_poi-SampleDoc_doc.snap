@@ -4,6 +4,8 @@ expression: p.body
 ---
 ---
 topic: word
+imported_from: poi-SampleDoc.doc
+imported_as: word
 ---
 # I am a test document
 

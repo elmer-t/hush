@@ -207,13 +207,24 @@ fn load_frontmatter(yaml: &str) -> Option<Vec<Yaml>> {
 /// Creates the frontmatter block when needed and drops it once it is empty; every other
 /// line is left exactly as written.
 pub fn set_frontmatter_field(body: &str, key: &str, values: &[String]) -> String {
+    set_field(body, key, values, yaml_scalar)
+}
+
+/// [`set_frontmatter_field`] for values that are text whatever they look like, such as
+/// a file name: each is written so that it reads back as the same string. `00012`
+/// stays `00012` and is not read as the number 12.
+pub fn set_frontmatter_text(body: &str, key: &str, values: &[String]) -> String {
+    set_field(body, key, values, yaml_text)
+}
+
+fn set_field(body: &str, key: &str, values: &[String], scalar: fn(&str) -> String) -> String {
     let crlf = body.starts_with("---\r\n") || (!body.starts_with("---\n") && body.contains("\r\n"));
     let eol = if crlf { "\r\n" } else { "\n" };
     let Some((yaml, end)) = split_frontmatter(body) else {
         if values.is_empty() {
             return body.to_string();
         }
-        return format!("---{eol}{}---{eol}{body}", render_field(key, values, eol));
+        return format!("---{eol}{}---{eol}{body}", render_field(key, values, eol, scalar));
     };
     let yaml_start = if body.starts_with("---\r\n") { 5 } else { 4 };
     let lines: Vec<&str> = yaml.split_inclusive('\n').collect();
@@ -225,7 +236,7 @@ pub fn set_frontmatter_field(body: &str, key: &str, values: &[String]) -> String
             let written_key = top_level_key(lines[start]).unwrap_or(key);
             new_yaml.extend(lines[..start].iter().copied());
             if !values.is_empty() {
-                new_yaml.push_str(&render_field(written_key, values, eol));
+                new_yaml.push_str(&render_field(written_key, values, eol, scalar));
             }
             new_yaml.extend(lines[end..].iter().copied());
         }
@@ -235,7 +246,7 @@ pub fn set_frontmatter_field(body: &str, key: &str, values: &[String]) -> String
                 if !new_yaml.is_empty() && !new_yaml.ends_with('\n') {
                     new_yaml.push_str(eol);
                 }
-                new_yaml.push_str(&render_field(key, values, eol));
+                new_yaml.push_str(&render_field(key, values, eol, scalar));
             }
         }
     }
@@ -254,12 +265,13 @@ fn top_level_key(line: &str) -> Option<&str> {
     if line.starts_with([' ', '\t', '-', '#']) {
         return None;
     }
-    line.split_once(':').map(|(k, _)| k.trim()).filter(|k| !k.is_empty())
+    // `"key": value` is the same key: left as another one, the field would be there twice.
+    line.split_once(':').map(|(k, _)| k.trim().trim_matches(['"', '\''])).filter(|k| !k.is_empty())
 }
 
 /// `tags` is always a list; other keys are a plain value when there is only one.
-fn render_field(key: &str, values: &[String], eol: &str) -> String {
-    let rendered: Vec<String> = values.iter().map(|v| yaml_scalar(v)).collect();
+fn render_field(key: &str, values: &[String], eol: &str, scalar: fn(&str) -> String) -> String {
+    let rendered: Vec<String> = values.iter().map(|v| scalar(v)).collect();
     if rendered.len() == 1 && !key.eq_ignore_ascii_case("tags") {
         format!("{key}: {}{eol}", rendered[0])
     } else {
@@ -278,11 +290,20 @@ fn yaml_scalar(value: &str) -> String {
         && !value.contains(": ")
         && !value.contains(" #")
         && !value.ends_with(':');
-    if plain {
-        value.to_string()
-    } else {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    }
+    if plain { value.to_string() } else { yaml_quoted(value) }
+}
+
+fn yaml_quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A YAML scalar that reads back as the string `value`, also when YAML would read it
+/// as a number (`007`, `0x10`) or drop the spaces around it.
+fn yaml_text(value: &str) -> String {
+    let value = value.replace(['\r', '\n'], " ");
+    let plain = yaml_scalar(&value);
+    let reads_back = matches!(YamlLoader::load_from_str(&plain).as_deref(), Ok([Yaml::String(read)]) if *read == value);
+    if reads_back { plain } else { yaml_quoted(&value) }
 }
 
 /// Parses `2019-03-04`, `2019-03-04 10:30[:00]`, `2019-03-04T10:30[:00]` or RFC 3339 into
