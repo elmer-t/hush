@@ -127,6 +127,10 @@ fn start_free_space(app: &AppHandle, generation: u64) {
     let app = app.clone();
     std::thread::spawn(move || {
         let session = app.state::<Session>();
+        // After the first note and the workspace's first reads, which the disk serves first.
+        if !crate::embed::job::sleep_while_open(&session, generation, FREE_SPACE_DELAY) {
+            return;
+        }
         let result = crate::free_space::run(&session, generation, crate::free_space::STEP_PAGES, FREE_SPACE_POLL, || {});
         match result {
             Ok(_) | Err(session::SessionError::Locked) => {}
@@ -138,6 +142,9 @@ fn start_free_space(app: &AppHandle, generation: u64) {
         }
     });
 }
+
+/// How long after unlock the free-space job starts.
+const FREE_SPACE_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How often the free-space job checks whether an import or compaction has ended.
 const FREE_SPACE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
