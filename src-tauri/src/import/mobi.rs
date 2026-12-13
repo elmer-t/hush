@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex as BytesRegex;
 
 use super::book::{Book, Chapter, MAX_CHAPTERS, MAX_HTML_NESTING, chapter_link, cut, nesting, outside_code, single_blank_lines, without_images};
+use super::document::Failure;
 use super::{Route, clean, formats};
 
 /// The extensions these books go by. The header decides what a file is.
@@ -60,23 +61,23 @@ pub fn kind(head: &[u8]) -> Kind {
 /// [`Kind::PalmDoc`], or why it cannot be read.
 #[cfg(test)]
 fn read(bytes: &[u8]) -> Result<Book, String> {
-    read_counted(bytes, &mut 0).map(|(_, book)| book)
+    read_counted(bytes, &mut 0).map(|(_, book)| book).map_err(Failure::into_reason)
 }
 
 /// [`read`], adding to `unpacked` the bytes of text the book unpacked to, also when
 /// it is refused after that. With the book comes what it was read as: plain PalmDoc
 /// text, a Mobipocket book or a KF8 book.
-pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<(Route, Book), String> {
-    let damaged = |what: &str| format!("damaged or not a readable e-book ({what})");
+pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<(Route, Book), Failure> {
+    let damaged = |what: &str| Failure::Damaged(format!("damaged or not a readable e-book ({what})"));
     let database = Database::open(bytes).ok_or_else(|| damaged("its list of records is cut off"))?;
     let first = database.record(0).ok_or_else(|| damaged("its first record is missing or cut off"))?;
     let header = Header::read(first).ok_or_else(|| damaged("its header is cut off"))?;
     let is_mobi = kind(bytes) == Kind::Mobi;
     if is_mobi && header.encryption != 0 {
-        return Err("protected (DRM)".into());
+        return Err(Failure::Refused("protected (DRM)".into()));
     }
     let text = text(&database, &header, unpacked).map_err(|what| match what {
-        Unreadable::TooLarge => format!("its text unpacks to more than {} MB", MAX_BOOK_BYTES >> 20),
+        Unreadable::TooLarge => Failure::Refused(format!("its text unpacks to more than {} MB", MAX_BOOK_BYTES >> 20)),
         Unreadable::Damaged(what) => damaged(what),
     })?;
     // Unpacked wrongly, or encrypted without saying so: no note of noise.
@@ -98,7 +99,7 @@ pub fn read_counted(bytes: &[u8], unpacked: &mut u64) -> Result<(Route, Book), S
     let route = if header.version >= 8 { Route::Kf8 } else { Route::Mobipocket };
     let chapters = if route == Route::Kf8 { kf8_chapters(&database, &text) } else { mobi_chapters(&text) };
     if chapters.len() > MAX_CHAPTERS {
-        return Err(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", chapters.len()));
+        return Err(Failure::Refused(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", chapters.len())));
     }
     let mut deep = 0;
     for (title, html) in chapters {
@@ -718,6 +719,10 @@ mod tests {
         );
         let missing = mobi(1, &[b"<p>text</p>"], 65001, |r| r[8..10].copy_from_slice(&5u16.to_be_bytes()), &[]);
         assert_eq!(read(&missing).map(|b| b.chapters.len()), Err("damaged or not a readable e-book (a text record is missing)".into()));
+        // Only a book that could not be parsed may be text with a wrong name.
+        assert!(matches!(read_counted(&protected, &mut 0), Err(Failure::Refused(_))));
+        assert!(matches!(read_counted(&missing, &mut 0), Err(Failure::Damaged(_))));
+        assert!(matches!(read_counted(b"short", &mut 0), Err(Failure::Damaged(_))));
     }
 
     #[test]

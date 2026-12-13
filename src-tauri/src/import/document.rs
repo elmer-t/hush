@@ -19,6 +19,37 @@ pub struct Document {
     pub fields_win: bool,
 }
 
+/// Why a reader gave no document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The file could not be parsed: damaged, or not the format it was taken for. Its
+    /// name may be wrong, so the importer tries it as raw text before giving up.
+    Damaged(String),
+    /// A real file of the format, turned down on purpose: protected, too large, or
+    /// nothing in it to import. A correct answer, so no text is tried.
+    Refused(String),
+}
+
+impl Failure {
+    pub fn reason(&self) -> &str {
+        match self {
+            Failure::Damaged(reason) | Failure::Refused(reason) => reason,
+        }
+    }
+
+    pub fn into_reason(self) -> String {
+        match self {
+            Failure::Damaged(reason) | Failure::Refused(reason) => reason,
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
 /// A stretch of text with one formatting.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Span {

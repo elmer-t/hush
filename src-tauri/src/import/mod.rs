@@ -47,6 +47,7 @@ use serde::Serialize;
 use crate::db::{self, NewNote};
 use crate::markdown;
 use crate::session::{Session, SessionError};
+use document::Failure;
 use formats::Format;
 use rules::{AUTHOR_EMAIL_KEY, CompiledRule, RuleInput};
 
@@ -343,6 +344,9 @@ pub enum Route {
     Palm,
     /// Text salvaged from a format without a reader, named by the file's signature.
     Salvage(salvage::Kind),
+    /// A whole file read as text after the reader its name or signature sent it to
+    /// could not parse it: a text file with the wrong extension.
+    RawText,
 }
 
 impl Route {
@@ -370,6 +374,7 @@ impl Route {
             Route::Salvage(salvage::Kind::Write) => "salvage-write",
             Route::Salvage(salvage::Kind::Word2) => "salvage-word2",
             Route::Salvage(salvage::Kind::Ole) => "salvage-ole",
+            Route::RawText => "raw-text",
         }
     }
 }
@@ -377,7 +382,8 @@ impl Route {
 /// What a file holds, read and ready to become a note.
 enum Source {
     /// Text in a format the importer cleans or converts itself. `original` is decoded.
-    Text { format: Format, original: String, warnings: Vec<String> },
+    /// `raw` when a reader failed on it first: see [`raw_text`].
+    Text { format: Format, original: String, warnings: Vec<String>, raw: bool },
     /// A document a reader converted to Markdown.
     Document(Route, document::Document),
 }
@@ -433,21 +439,29 @@ pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> FileE
         if let Err(e) = (&mut file).take(mobi::HEADER_BYTES as u64).read_to_end(&mut bytes) {
             return one(Err(e.into()));
         }
-        if matches!(mobi::kind(&bytes), mobi::Kind::Mobi | mobi::Kind::PalmDoc) {
-            if meta.len() > documents::MAX_SOURCE_BYTES {
-                return one(Err(PrepareError::Unreadable(documents::source_too_large(meta.len()))));
+        let whole = match mobi::kind(&bytes) {
+            mobi::Kind::Mobi | mobi::Kind::PalmDoc => {
+                if meta.len() > documents::MAX_SOURCE_BYTES {
+                    return one(Err(PrepareError::Unreadable(documents::source_too_large(meta.len()))));
+                }
+                true
             }
+            // No book behind a book's name: maybe text, which is read whole to tell.
+            mobi::Kind::Other => !matches!(formats::extension(rel).as_str(), "pdb" | "prc") && meta.len() <= MAX_TEXT_BYTES,
+            mobi::Kind::Unread(_) => false,
+        };
+        if whole {
             if let Err(e) = file.read_to_end(&mut bytes) {
                 return one(Err(e.into()));
             }
         }
-        let entries = archive::expand_palm(rel, &[], &bytes, modified_ms(&meta), rules, &mut 0);
+        let entries = archive::expand_palm(rel, &[], &bytes, meta.len(), modified_ms(&meta), rules, &mut 0);
         return FileEntries { entries, ignored: 0, page_assets: 0 };
     }
     let mut context = archive::Context::new(rules, modified_ms(&meta));
     let file = std::io::BufReader::new(file);
     let entries = match formats::extension(rel).as_str() {
-        "gz" => archive::expand_gz(rel, file, &mut context),
+        "gz" => archive::expand_gz(rel, file, meta.len(), &mut context),
         _ => archive::expand_zip(rel, file, meta.len(), &mut context),
     };
     FileEntries { entries, ignored: context.ignored, page_assets: context.page_assets }
@@ -531,7 +545,7 @@ fn read_source<R: Read + Seek>(rel: &Path, file: &mut R, len: u64) -> Result<Sou
                 None if len > MAX_TEXT_BYTES => return Err(PrepareError::TooLarge(len)),
                 None => {
                     let (original, encoding_warning) = formats::decode(bytes);
-                    Source::Text { format, original, warnings: encoding_warning.into_iter().collect() }
+                    Source::Text { format, original, warnings: encoding_warning.into_iter().collect(), raw: false }
                 }
             }
         }
@@ -540,7 +554,13 @@ fn read_source<R: Read + Seek>(rel: &Path, file: &mut R, len: u64) -> Result<Sou
                 return Err(PrepareError::TooLarge(document.markdown.len() as u64));
             }
             Some(Ok((route, document))) => Source::Document(route, document),
-            Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
+            Some(Err(failure)) => {
+                // A PDF's signature is printable, so a PDF cut off near its start reads
+                // as text: its source would make a note of noise.
+                let may_be_text = len <= MAX_TEXT_BYTES && !bytes.starts_with(formats::PDF_MAGIC);
+                let whole = if may_be_text { read_whole(file, len) } else { None };
+                return whole.and_then(|bytes| raw_text(rel, bytes, &failure)).ok_or_else(|| PrepareError::Unreadable(failure.into_reason()));
+            }
             None => {
                 return Err(match formats::document_kind(rel, &bytes) {
                     Some(kind) => PrepareError::UnsupportedDocument(kind),
@@ -552,12 +572,59 @@ fn read_source<R: Read + Seek>(rel: &Path, file: &mut R, len: u64) -> Result<Sou
     Ok(source)
 }
 
+/// The whole of a file of `len` bytes, from its start; `None` when it can't be read.
+fn read_whole<R: Read + Seek>(file: &mut R, len: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(len.min(MAX_TEXT_BYTES) as usize);
+    file.seek(std::io::SeekFrom::Start(0)).ok()?;
+    (&mut *file).take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// The file at `rel`, whose reader failed with `failure`, as plain text: when the
+/// reader could not parse it (not when it refused a real file), and the whole file,
+/// `bytes`, is text up to [`MAX_TEXT_BYTES`]. A file's extension is often wrong.
+fn raw_text(rel: &Path, bytes: Vec<u8>, failure: &Failure) -> Option<Source> {
+    if !matches!(failure, Failure::Damaged(_)) || bytes.len() as u64 > MAX_TEXT_BYTES {
+        return None;
+    }
+    let format = formats::whole_text(&bytes)?;
+    let (original, encoding_warning) = formats::decode(bytes);
+    if original.trim().is_empty() {
+        return None;
+    }
+    let ext = formats::extension(rel);
+    let file = if ext.is_empty() { "the file".to_string() } else { format!("the .{ext} file") };
+    let mut warnings = vec![format!("imported as raw text: reading {file} failed: {failure}")];
+    warnings.extend(encoding_warning);
+    Some(Source::Text { format, original, warnings, raw: true })
+}
+
+/// [`raw_text`] for a file whose `bytes` are all `len` of it, out of an archive or
+/// on disk, as an entry: the note, or the reader's own reason when it is not text.
+/// `archives` and `modified` as for [`prepare_from`].
+pub(crate) fn raw_text_entry(
+    rel: &Path,
+    archives: &[String],
+    bytes: Option<Vec<u8>>,
+    modified: i64,
+    rules: &[CompiledRule],
+    failure: Failure,
+) -> Entry {
+    let source = bytes.and_then(|bytes| raw_text(rel, bytes, &failure));
+    let result = match source {
+        Some(source) => Ok(finish(rel, &origin(archives, rel), modified, rules, source)),
+        None => Err(PrepareError::Unreadable(failure.into_reason())),
+    };
+    Entry { rel: rel.to_path_buf(), result }
+}
+
 /// The note for a file that was read: title, folder, rules, frontmatter and dates.
 /// `origin` is what [`IMPORTED_FROM_KEY`] gets: see [`origin`].
 fn finish(rel: &Path, origin: &[String], modified: i64, rules: &[CompiledRule], source: Source) -> Prepared {
     let (format, route, original, text, mut warnings, document) = match source {
-        Source::Text { format, original, mut warnings } => {
+        Source::Text { format, original, mut warnings, raw } => {
             let (text, route) = to_text(format, &original, &mut warnings);
+            let route = if raw { Route::RawText } else { route };
             (Some(format), route, original, text, warnings, document::Document::default())
         }
         // There is no text "before": the source is not text.
@@ -1443,5 +1510,28 @@ mod tests {
         assert!(listed.iter().any(|f| f.folder == "d00001"));
         assert!(!listed.iter().any(|f| f.folder == "d02499"));
         assert!(listed.windows(2).all(|w| w[0].folder < w[1].folder));
+    }
+
+    #[test]
+    fn a_document_reader_that_fails_on_text_gives_way_to_raw_text() {
+        // Starts like a zip, so the start is not taken for text; the zip reader fails.
+        let text = [b"PK\x03\x04".as_slice(), &b"notes after a short binary header\n".repeat(10)].concat();
+        let prepare = |name: &str| prepare_from(Path::new(name), &[], &mut std::io::Cursor::new(&text), text.len() as u64, 0, &[]);
+        let note = prepare("letter.docx").unwrap();
+        assert!(note.body.contains("imported_as: raw-text"), "{}", note.body);
+        assert!(note.warnings[0].starts_with("imported as raw text: reading the .docx file failed: damaged or not a zip file"));
+        assert_eq!(note.title, "letter");
+        // A PDF cut off after its first lines is PDF source, not a note.
+        let pdf = b"%PDF-1.4 is the start of a PDF file, and these are notes about that.\n".repeat(10);
+        let cut = prepare_from(Path::new("cut.pdf"), &[], &mut std::io::Cursor::new(&pdf), pdf.len() as u64, 0, &[]);
+        assert!(cut.unwrap_err().to_string().starts_with("damaged or not a readable PDF"));
+    }
+
+    #[test]
+    fn raw_text_is_only_tried_on_files_that_could_not_be_parsed() {
+        let rel = Path::new("a.zip");
+        let text = b"plain text".to_vec();
+        assert!(raw_text(rel, text.clone(), &Failure::Refused("password-protected".into())).is_none());
+        assert!(raw_text(rel, text, &Failure::Damaged("damaged or not a zip file (x)".into())).is_some());
     }
 }

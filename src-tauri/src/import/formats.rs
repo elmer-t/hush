@@ -208,6 +208,24 @@ pub fn sniff(path: &Path, bytes: &[u8]) -> Option<Format> {
     })
 }
 
+/// The format of a whole file a reader could not parse, when it is text after all:
+/// `None` when it is not. Stricter than [`sniff`] in that every byte counts, not only
+/// the start, because a damaged binary file can start with readable text. Looser in
+/// that a binary signature does not count: the signature is what sent the file to the
+/// reader that failed. The caller caps the size.
+pub fn whole_text(bytes: &[u8]) -> Option<Format> {
+    let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    if !utf16 && (bytes.is_empty() || bytes.contains(&0) || control_bytes(bytes) * 100 > bytes.len()) {
+        return None;
+    }
+    Some(sniff_content(&bytes[..bytes.len().min(SNIFF_BYTES)]))
+}
+
+/// Control characters other than whitespace (and the odd form feed or escape).
+fn control_bytes(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x1B)).count()
+}
+
 fn sniff_content(head: &[u8]) -> Format {
     let start = String::from_utf8_lossy(&head[..head.len().min(512)]).trim_start_matches('\u{feff}').trim_start().to_lowercase();
     if start.starts_with("{\\rtf") {
@@ -226,9 +244,8 @@ fn looks_like_text(head: &[u8]) -> bool {
     if MAGIC.iter().any(|m| head.starts_with(m)) || head.contains(&0) {
         return false;
     }
-    // Control characters other than whitespace (and the odd form feed or escape) mean binary.
-    let control = head.iter().filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x1B)).count();
-    control * 100 <= head.len()
+    // Control characters mean binary.
+    control_bytes(head) * 100 <= head.len()
 }
 
 /// Decodes text: UTF-8 or UTF-16 (by byte order mark), otherwise Windows-1252, which
@@ -299,6 +316,28 @@ mod tests {
         assert!(!looks_like_text(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1rest"));
         assert!(!looks_like_text(b"abc\0def"));
         assert!(!looks_like_text(b"\x01\x02\x03\x04ab"));
+    }
+
+    #[test]
+    fn whole_files_are_text_without_nul_and_with_few_control_bytes() {
+        assert_eq!(whole_text(b"plain notes\r\n"), Some(Format::Text));
+        assert_eq!(whole_text(b"<html><body>x</body></html>"), Some(Format::Html));
+        assert_eq!(whole_text(b"{\\rtf1 x}"), Some(Format::Rtf));
+        assert_eq!(whole_text(b"\x93caf\xe9\x94"), Some(Format::Text), "Windows-1252");
+        assert_eq!(whole_text(b"\xFF\xFEh\0i\0"), Some(Format::Text), "UTF-16 holds NUL bytes");
+        let signed = [b"%PDF-1.4 is how a PDF starts. ".as_slice(), &[b'x'; 200]].concat();
+        assert_eq!(whole_text(&signed), Some(Format::Text), "signatures don't count");
+        assert_eq!(whole_text(b""), None);
+        assert_eq!(whole_text(b"abc\0def"), None);
+        let mut late_binary = vec![b'a'; SNIFF_BYTES * 2];
+        late_binary.extend([1u8; 200]);
+        assert!(looks_like_text(&late_binary[..SNIFF_BYTES]));
+        assert_eq!(whole_text(&late_binary), None, "binary after the first 8 KB");
+        let mut one_percent = vec![b'a'; 99];
+        one_percent.push(1);
+        assert_eq!(whole_text(&one_percent), Some(Format::Text));
+        one_percent.push(1);
+        assert_eq!(whole_text(&one_percent), None);
     }
 
     #[test]

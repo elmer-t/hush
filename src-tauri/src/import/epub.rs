@@ -10,6 +10,7 @@ use regex::Regex;
 
 use super::book::{Book, Chapter, MAX_CHAPTERS, MAX_HTML_NESTING, chapter_link, cut, nesting, outside_code, single_blank_lines, without_images};
 use super::xml::{self, Element};
+use super::document::Failure;
 use super::zipfile::{self, Archive};
 use super::{clean, formats};
 
@@ -29,11 +30,11 @@ pub fn is_epub(zip: &Archive<impl Read + Seek>) -> bool {
 
 /// The book in `zip`, or why it cannot be read. `budget` is what may still be
 /// unpacked, and is brought down by what was.
-pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Book, String> {
+pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Book, Failure> {
     if is_protected(zip) {
-        return Err("protected (DRM)".into());
+        return Err(Failure::Refused("protected (DRM)".into()));
     }
-    let damaged = |what: &str| format!("damaged or not an EPUB book ({what})");
+    let damaged = |what: &str| Failure::Damaged(format!("damaged or not an EPUB book ({what})"));
     let container = part(zip, CONTAINER, budget)?.ok_or_else(|| damaged("no container file"))?;
     let package_path = all(&container, "rootfile")
         .iter()
@@ -65,7 +66,7 @@ pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Boo
         reading_order.retain(|item| !item.is_nav());
     }
     if reading_order.len() > MAX_CHAPTERS {
-        return Err(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", reading_order.len()));
+        return Err(Failure::Refused(format!("{} chapters in the book; up to {MAX_CHAPTERS} are read", reading_order.len())));
     }
     let index_of: HashMap<&str, usize> = reading_order.iter().enumerate().rev().map(|(i, item)| (item.path.as_str(), i)).collect();
     let titles = contents(zip, &items, spine, budget);
@@ -87,7 +88,7 @@ pub fn read(zip: &mut Archive<impl Read + Seek>, budget: &mut u64) -> Result<Boo
                 formats::decode(bytes).0
             }
             Err(zipfile::Error::TooLarge { .. }) if *budget < MAX_CHAPTER_BYTES => {
-                return Err(format!("unpacks to more than {} MB", super::archive::MAX_UNPACKED_BYTES >> 20));
+                return Err(Failure::Refused(format!("unpacks to more than {} MB", super::archive::MAX_UNPACKED_BYTES >> 20)));
             }
             Err(e) => {
                 // What a failed read unpacked is not known: count the most it could be.
@@ -185,10 +186,10 @@ fn metadata(package: &Element) -> Book {
 
 /// One XML part of the book as a tree, in whatever encoding it is written; `None`
 /// when the zip has no such part. Counts towards `budget`.
-fn part(zip: &mut Archive<impl Read + Seek>, name: &str, budget: &mut u64) -> Result<Option<Element>, String> {
-    let Some(bytes) = zip.read_optional(name, MAX_XML_BYTES.min(*budget)).map_err(|e| e.to_string())? else { return Ok(None) };
+fn part(zip: &mut Archive<impl Read + Seek>, name: &str, budget: &mut u64) -> Result<Option<Element>, Failure> {
+    let Some(bytes) = zip.read_optional(name, MAX_XML_BYTES.min(*budget))? else { return Ok(None) };
     *budget -= bytes.len() as u64;
-    xml::parse(&formats::decode(bytes).0).map(Some)
+    xml::parse(&formats::decode(bytes).0).map(Some).map_err(Failure::Damaged)
 }
 
 /// The zip's files by name, for a package that spells a name in another case than
@@ -367,7 +368,7 @@ mod tests {
 
     fn book(entries: &[(&str, &[u8])]) -> Result<Book, String> {
         let bytes = zip_of(entries);
-        read(&mut open(&bytes).unwrap(), &mut u64::MAX.clone())
+        read(&mut open(&bytes).unwrap(), &mut u64::MAX.clone()).map_err(Failure::into_reason)
     }
 
     fn plain() -> Vec<(&'static str, &'static [u8])> {
@@ -413,6 +414,9 @@ mod tests {
             book(&entries).map(|b| b.warnings).unwrap_or_else(|e| vec![e])
         };
         assert_eq!(without(CONTAINER), ["damaged or not an EPUB book (no container file)"]);
+        // Only a book that could not be parsed may be text with a wrong name.
+        let bytes = zip_of(&plain().into_iter().filter(|(n, _)| *n != "book.opf").collect::<Vec<_>>());
+        assert!(matches!(read(&mut open(&bytes).unwrap(), &mut u64::MAX.clone()), Err(Failure::Damaged(_))));
         assert_eq!(without("book.opf"), ["damaged or not an EPUB book (the package file is missing)"]);
         assert_eq!(without("a.xhtml"), ["a chapter could not be read and was left out: 'a.xhtml' is missing"]);
         let replaced = |name: &'static str, content: &'static [u8]| {
@@ -435,12 +439,13 @@ mod tests {
         );
         let bytes = zip_of(&[(CONTAINER, CONTAINER_XML), ("book.opf", package.as_bytes()), ("a.xhtml", big.as_bytes())]);
         let mut budget = 100_000;
-        assert_eq!(read(&mut open(&bytes).unwrap(), &mut budget).map(|b| b.chapters.len()), Err("unpacks to more than 256 MB".into()));
+        let refused = read(&mut open(&bytes).unwrap(), &mut budget).map(|b| b.chapters.len());
+        assert_eq!(refused, Err(Failure::Refused("unpacks to more than 256 MB".into())));
         let many = r#"<itemref idref="a"/>"#.repeat(MAX_CHAPTERS + 1);
         let package = package.replace(&refs, &many);
         let bytes = zip_of(&[(CONTAINER, CONTAINER_XML), ("book.opf", package.as_bytes()), ("a.xhtml", b"<p>x</p>")]);
         let refused = read(&mut open(&bytes).unwrap(), &mut u64::MAX.clone()).map(|b| b.chapters.len());
-        assert_eq!(refused, Err("10001 chapters in the book; up to 10000 are read".into()));
+        assert_eq!(refused, Err(Failure::Refused("10001 chapters in the book; up to 10000 are read".into())));
     }
 
     #[test]
