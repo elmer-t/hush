@@ -7,6 +7,8 @@ topic: mail
 subject: "Re: Vlieland in maart"
 author: skipper@example.org
 author_email: skipper@example.org
+imported_from: post.nws
+imported_as: mail
 ---
 > Vaart de boot in maart?
 

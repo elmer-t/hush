@@ -12,5 +12,7 @@ warning: frontmatter is not valid YAML; it was kept but not read
 author: [Ada
 tags: dr
 topic: dreams
+imported_from: broken frontmatter.md
+imported_as: markdown
 ---
 The frontmatter above is not valid YAML, so it is kept as it is but not read.

@@ -10,6 +10,8 @@ warning: dropped HTML markup: <div>, <link>, <meta>, <script>, <title>
 -----
 ---
 topic: archive
+imported_from: ferry.html
+imported_as: html
 ---
 [Home](/) | [News](/news)
 

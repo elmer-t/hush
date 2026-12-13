@@ -4,6 +4,8 @@ expression: p.body
 ---
 ---
 topic: word
+imported_from: poi-HeaderFooterUnicode.doc
+imported_as: word
 ---
 This is a fairly simple word document, over two pages, with headers and footers.
 

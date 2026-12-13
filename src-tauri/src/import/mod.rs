@@ -308,12 +308,80 @@ fn is_page_assets(dir: &str, siblings: &HashSet<String>) -> bool {
     ["html", "htm", "xhtml", "shtml"].iter().any(|ext| siblings.contains(&format!("{page}.{ext}")))
 }
 
+/// The frontmatter field with the name of the file a note was imported from, as it
+/// was on disk. For a file out of an archive: the archive's name, then the file's.
+pub const IMPORTED_FROM_KEY: &str = "imported_from";
+/// The frontmatter field with the [`Route`] that made the note.
+pub const IMPORTED_AS_KEY: &str = "imported_as";
+
+/// Which reader made a note: one value per way through [`read_source`] and
+/// [`prepare_entries`]. It goes by what the file holds, not by its extension: a `.doc`
+/// that holds RTF is [`Route::Rtf`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Route {
+    Markdown,
+    Text,
+    Html,
+    Rtf,
+    /// A data file kept verbatim in a code block.
+    Code,
+    Docx,
+    Odt,
+    /// A Word binary file (Word 97 and later) the Word reader took.
+    Word,
+    Pdf,
+    Mail,
+    WebArchive,
+    /// An `.ans` screen.
+    DosText,
+    Epub,
+    Mobipocket,
+    Kf8,
+    /// A PalmDoc text.
+    Palm,
+    /// Text salvaged from a format without a reader, named by the file's signature.
+    Salvage(salvage::Kind),
+}
+
+impl Route {
+    /// The value written to the note. Notes hold these: a value is never changed.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Route::Markdown => "markdown",
+            Route::Text => "text",
+            Route::Html => "html",
+            Route::Rtf => "rtf",
+            Route::Code => "code",
+            Route::Docx => "docx",
+            Route::Odt => "odt",
+            Route::Word => "word",
+            Route::Pdf => "pdf",
+            Route::Mail => "mail",
+            Route::WebArchive => "web-archive",
+            Route::DosText => "dos-text",
+            Route::Epub => "epub",
+            Route::Mobipocket => "mobipocket",
+            Route::Kf8 => "kf8",
+            Route::Palm => "palm",
+            Route::Salvage(salvage::Kind::WordPerfect) => "salvage-wordperfect",
+            Route::Salvage(salvage::Kind::Write) => "salvage-write",
+            Route::Salvage(salvage::Kind::Word2) => "salvage-word2",
+            Route::Salvage(salvage::Kind::Ole) => "salvage-ole",
+        }
+    }
+}
+
 /// What a file holds, read and ready to become a note.
 enum Source {
     /// Text in a format the importer cleans or converts itself. `original` is decoded.
     Text { format: Format, original: String, warnings: Vec<String> },
     /// A document a reader converted to Markdown.
-    Document(document::Document),
+    Document(Route, document::Document),
+}
+
+/// The name of the file at `rel`, as [`IMPORTED_FROM_KEY`] holds it.
+pub(crate) fn file_name(rel: &Path) -> String {
+    rel.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// What one file gave: a note, or why not. `rel` is the file, or for a file out of an
@@ -370,7 +438,7 @@ pub fn prepare_entries(root: &Path, rel: &Path, rules: &[CompiledRule]) -> FileE
                 return one(Err(e.into()));
             }
         }
-        let entries = archive::expand_palm(rel, &bytes, modified_ms(&meta), rules, &mut 0);
+        let entries = archive::expand_palm(rel, &[], &bytes, modified_ms(&meta), rules, &mut 0);
         return FileEntries { entries, ignored: 0, page_assets: 0 };
     }
     let mut context = archive::Context::new(rules, modified_ms(&meta));
@@ -398,18 +466,26 @@ pub fn prepare(root: &Path, rel: &Path, rules: &[CompiledRule]) -> Result<Prepar
     let source = read_source(rel, &mut file, meta.len())?;
     // Closed before the cleaning and the rules, which take longer than the read.
     drop(file);
-    Ok(finish(rel, modified_ms(&meta), rules, source))
+    Ok(finish(rel, &[file_name(rel)], modified_ms(&meta), rules, source))
 }
 
 /// [`prepare`] on a file that is open, or on the bytes of a file out of an archive.
+/// `archives` are the names of the archives it is in, outermost first.
 pub(crate) fn prepare_from<R: Read + Seek>(
     rel: &Path,
+    archives: &[String],
     file: &mut R,
     len: u64,
     modified: i64,
     rules: &[CompiledRule],
 ) -> Result<Prepared, PrepareError> {
-    Ok(finish(rel, modified, rules, read_source(rel, file, len)?))
+    let source = read_source(rel, file, len)?;
+    Ok(finish(rel, &origin(archives, rel), modified, rules, source))
+}
+
+/// The files a note came out of, outermost first: `archives`, then the file at `rel`.
+pub(crate) fn origin(archives: &[String], rel: &Path) -> Vec<String> {
+    archives.iter().cloned().chain([file_name(rel)]).collect()
 }
 
 /// What the file at `rel` holds, or why it gives no note.
@@ -437,17 +513,17 @@ fn read_source<R: Read + Seek>(rel: &Path, file: &mut R, len: u64) -> Result<Sou
             bytes.reserve((len as usize).saturating_sub(bytes.len()));
             file.read_to_end(&mut bytes)?;
             let converted = match wrapped {
-                Some(formats::Wrapped::Mail) => mail::convert(&bytes, false),
-                Some(formats::Wrapped::WebArchive) => mail::convert(&bytes, true),
-                Some(formats::Wrapped::Ansi) => Some(ansi::convert(&bytes)),
+                Some(formats::Wrapped::Mail) => mail::convert(&bytes, false).map(|d| (Route::Mail, d)),
+                Some(formats::Wrapped::WebArchive) => mail::convert(&bytes, true).map(|d| (Route::WebArchive, d)),
+                Some(formats::Wrapped::Ansi) => Some((Route::DosText, ansi::convert(&bytes))),
                 None => None,
             };
             match converted {
-                Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
+                Some((_, Ok(document))) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
                     return Err(PrepareError::TooLarge(document.markdown.len() as u64));
                 }
-                Some(Ok(document)) => Source::Document(document),
-                Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
+                Some((route, Ok(document))) => Source::Document(route, document),
+                Some((_, Err(reason))) => return Err(PrepareError::Unreadable(reason)),
                 // No message in it after all: the text it is.
                 None if len > MAX_TEXT_BYTES => return Err(PrepareError::TooLarge(len)),
                 None => {
@@ -457,10 +533,10 @@ fn read_source<R: Read + Seek>(rel: &Path, file: &mut R, len: u64) -> Result<Sou
             }
         }
         None => match documents::convert(rel, &bytes, file, len) {
-            Some(Ok(document)) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
+            Some(Ok((_, document))) if document.markdown.len() as u64 > MAX_TEXT_BYTES => {
                 return Err(PrepareError::TooLarge(document.markdown.len() as u64));
             }
-            Some(Ok(document)) => Source::Document(document),
+            Some(Ok((route, document))) => Source::Document(route, document),
             Some(Err(reason)) => return Err(PrepareError::Unreadable(reason)),
             None => {
                 return Err(match formats::document_kind(rel, &bytes) {
@@ -474,15 +550,16 @@ fn read_source<R: Read + Seek>(rel: &Path, file: &mut R, len: u64) -> Result<Sou
 }
 
 /// The note for a file that was read: title, folder, rules, frontmatter and dates.
-fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> Prepared {
-    let (format, original, text, mut warnings, document) = match source {
+/// `origin` is what [`IMPORTED_FROM_KEY`] gets: see [`origin`].
+fn finish(rel: &Path, origin: &[String], modified: i64, rules: &[CompiledRule], source: Source) -> Prepared {
+    let (format, route, original, text, mut warnings, document) = match source {
         Source::Text { format, original, mut warnings } => {
-            let text = to_text(format, &original, &mut warnings);
-            (Some(format), original, text, warnings, document::Document::default())
+            let (text, route) = to_text(format, &original, &mut warnings);
+            (Some(format), route, original, text, warnings, document::Document::default())
         }
         // There is no text "before": the source is not text.
-        Source::Document(mut d) => {
-            (None, String::new(), std::mem::take(&mut d.markdown), std::mem::take(&mut d.warnings), d)
+        Source::Document(route, mut d) => {
+            (None, route, String::new(), std::mem::take(&mut d.markdown), std::mem::take(&mut d.warnings), d)
         }
     };
     let has_frontmatter = matches!(format, Some(Format::Markdown | Format::Text));
@@ -536,6 +613,10 @@ fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> 
             body = markdown::set_frontmatter_field(&body, key, &[value]);
         }
     }
+    // Last, so neither a rule nor the file's own frontmatter has a say in them.
+    let origin: Vec<String> = origin.iter().map(|name| name.replace(char::is_control, " ")).collect();
+    body = markdown::set_frontmatter_field(&body, IMPORTED_FROM_KEY, &origin);
+    body = markdown::set_frontmatter_field(&body, IMPORTED_AS_KEY, &[route.as_str().to_string()]);
     let (created_at, created_from) = match document.created_at {
         Some(ms) if document.fields_win => {
             if found.created_at.is_some() {
@@ -560,19 +641,25 @@ fn finish(rel: &Path, modified: i64, rules: &[CompiledRule], source: Source) -> 
     }
 }
 
-/// The text of a decoded file: Markdown, text and code as they are; HTML and RTF converted.
-fn to_text(format: Format, original: &str, warnings: &mut Vec<String>) -> String {
+/// The text of a decoded file, and the route that gave it: Markdown, text and code as
+/// they are; HTML and RTF converted.
+fn to_text(format: Format, original: &str, warnings: &mut Vec<String>) -> (String, Route) {
     match format {
-        Format::Markdown | Format::Text | Format::Code(_) => original.to_string(),
+        Format::Markdown => (original.to_string(), Route::Markdown),
+        Format::Text => (original.to_string(), Route::Text),
+        Format::Code(_) => (original.to_string(), Route::Code),
         Format::Html => {
             let (md, w) = clean::html_document(original);
             warnings.extend(w);
-            md
+            (md, Route::Html)
         }
-        Format::Rtf => rtf::to_text(original).unwrap_or_else(|| {
-            warnings.push("not a valid RTF document; imported as text".into());
-            original.to_string()
-        }),
+        Format::Rtf => match rtf::to_text(original) {
+            Some(text) => (text, Route::Rtf),
+            None => {
+                warnings.push("not a valid RTF document; imported as text".into());
+                (original.to_string(), Route::Text)
+            }
+        },
     }
 }
 
@@ -1276,11 +1363,11 @@ mod tests {
     #[test]
     fn text_is_converted_per_format() {
         let mut warnings = Vec::new();
-        assert_eq!(to_text(Format::Markdown, "# a", &mut warnings), "# a");
-        assert_eq!(to_text(Format::Rtf, r"{\rtf1 Hello}", &mut warnings).trim(), "Hello");
+        assert_eq!(to_text(Format::Markdown, "# a", &mut warnings), ("# a".to_string(), Route::Markdown));
+        assert_eq!(to_text(Format::Rtf, r"{\rtf1 Hello}", &mut warnings).0.trim(), "Hello");
         assert!(warnings.is_empty());
-        assert!(to_text(Format::Html, "<p>Hi <b>there</b></p>", &mut warnings).contains("**there**"));
-        assert_eq!(to_text(Format::Rtf, "plain, not rtf", &mut warnings), "plain, not rtf");
+        assert!(to_text(Format::Html, "<p>Hi <b>there</b></p>", &mut warnings).0.contains("**there**"));
+        assert_eq!(to_text(Format::Rtf, "plain, not rtf", &mut warnings), ("plain, not rtf".to_string(), Route::Text));
         assert_eq!(warnings, ["not a valid RTF document; imported as text"]);
     }
 

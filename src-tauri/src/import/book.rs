@@ -9,7 +9,7 @@ use regex::Regex;
 
 use super::document::Document;
 use super::rules::CompiledRule;
-use super::{Entry, MAX_TEXT_BYTES, PrepareError, Source, finish, sanitize_title, says_nothing};
+use super::{Entry, MAX_TEXT_BYTES, PrepareError, Route, Source, finish, sanitize_title, says_nothing};
 
 /// A piece with fewer letters and digits than this (a cover, a title page, a
 /// dedication) is no note of its own: it goes in front of the chapter after it.
@@ -118,8 +118,19 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^#{1,6}[ \t]
 /// file, titled with a number so they sort in reading order. A book that is one
 /// chapter is one note named after the book file, without a folder. One entry for the
 /// book when it has no text. `extension` is the book's format (`epub`), whatever the file
-/// is called: the report lists a chapter as `<folder>/<title>.<extension>`.
-pub fn entries(rel: &Path, extension: &str, book: Book, modified: i64, rules: &[CompiledRule]) -> Vec<Entry> {
+/// is called: the report lists a chapter as `<folder>/<title>.<extension>`. `route` is
+/// the reader that read the book and `origin` the book file after the archives it is
+/// in: every chapter note names them.
+pub fn entries(
+    rel: &Path,
+    extension: &str,
+    route: Route,
+    origin: &[String],
+    book: Book,
+    modified: i64,
+    rules: &[CompiledRule],
+) -> Vec<Entry> {
+    let from = (route, origin);
     let groups = groups(&book.chapters);
     if groups.is_empty() {
         return vec![Entry { rel: rel.to_path_buf(), result: Err(PrepareError::Unreadable("no text in the book".into())) }];
@@ -128,7 +139,7 @@ pub fn entries(rel: &Path, extension: &str, book: Book, modified: i64, rules: &[
         let text: Vec<&str> = only.chapters.iter().map(|&c| book.chapters[c].markdown.trim()).filter(|t| !t.is_empty()).collect();
         // Every link in it leads to the note itself.
         let markdown = CHAPTER_LINK.replace_all(&text.join("\n\n"), "$1").into_owned();
-        return vec![chapter_note(rel, markdown, book.title.clone(), book.fields, book.warnings, modified, rules)];
+        return vec![chapter_note(rel, from, markdown, book.title.clone(), book.fields, book.warnings, modified, rules)];
     }
     let mut unused = Vec::new();
     // `12345.epub` says less than the title inside it.
@@ -189,15 +200,17 @@ pub fn entries(rel: &Path, extension: &str, book: Book, modified: i64, rules: &[
             let entry_rel = folder.join(format!("{}.{extension}", names[n]));
             // What the reader had to say about the whole book, once.
             let warnings = warnings.take().unwrap_or_default();
-            chapter_note(&entry_rel, markdown.into_owned(), None, book.fields.clone(), warnings, modified, rules)
+            chapter_note(&entry_rel, from, markdown.into_owned(), None, book.fields.clone(), warnings, modified, rules)
         })
         .collect()
 }
 
 /// The note for one chapter, or for a book that is one. `title` is used when the
-/// name of `rel` says nothing.
+/// name of `rel` says nothing. `from` is the book's route and origin.
+#[allow(clippy::too_many_arguments)]
 fn chapter_note(
     rel: &Path,
+    (route, origin): (Route, &[String]),
     markdown: String,
     title: Option<String>,
     fields: Vec<(&'static str, String)>,
@@ -210,7 +223,7 @@ fn chapter_note(
     }
     // The book knows its author better than a rule that reads the text.
     let document = Document { markdown, title, fields, fields_win: true, warnings, ..Default::default() };
-    Entry { rel: rel.to_path_buf(), result: Ok(finish(rel, modified, rules, Source::Document(document))) }
+    Entry { rel: rel.to_path_buf(), result: Ok(finish(rel, origin, modified, rules, Source::Document(route, document))) }
 }
 
 /// Chapters that become one note: the short pieces before a chapter, and the chapter.
@@ -279,7 +292,7 @@ mod tests {
     }
 
     fn notes(rel: &str, book: Book) -> Vec<(String, String, String)> {
-        entries(Path::new(rel), "epub", book, 0, &[])
+        entries(Path::new(rel), "epub", Route::Epub, &[rel.to_string()], book, 0, &[])
             .into_iter()
             .map(|e| {
                 let p = e.result.unwrap();
@@ -350,7 +363,7 @@ mod tests {
         assert_eq!((notes[0].0.as_str(), notes[0].1.as_str()), ("verse", "poems"), "a note, not a folder");
         assert!(notes[0].2.contains("A line.\n\nAnother."));
         let empty = Book { chapters: vec![chapter(Some("Cover"), "  \n")], ..Default::default() };
-        let entries = entries(Path::new("empty.epub"), "epub", empty, 0, &[]);
+        let entries = entries(Path::new("empty.epub"), "epub", Route::Epub, &["empty.epub".to_string()], empty, 0, &[]);
         assert_eq!(entries[0].result.as_ref().unwrap_err().to_string(), "no text in the book");
     }
 
@@ -383,7 +396,7 @@ mod tests {
             chapters: vec![chapter(Some("Log 2019-03-04"), &long("A whale, told by Ishmael.")), chapter(Some("Two"), &long("Text."))],
             ..Default::default()
         };
-        let entries = entries(Path::new("moby.epub"), "epub", book, 1_700_000_000_000, &rules);
+        let entries = entries(Path::new("moby.epub"), "epub", Route::Epub, &["moby.epub".to_string()], book, 1_700_000_000_000, &rules);
         let first = entries[0].result.as_ref().unwrap();
         assert!(first.body.contains("whale") && first.body.contains("tags:"), "the rule's tag: {}", first.body);
         assert!(first.body.contains("author: Herman Melville") && !first.body.contains("author: Ishmael"), "{}", first.body);

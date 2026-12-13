@@ -7,15 +7,16 @@ use std::path::Path;
 
 use super::document::Document;
 use super::zipfile::Archive;
-use super::{doc, docx, formats, odt, pdf, salvage};
+use super::{Route, doc, docx, formats, odt, pdf, salvage};
 
 /// A source file larger than this is not read into memory to look inside it.
 pub const MAX_SOURCE_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Converts the document in `file` when a reader knows its format. `head` is the start
 /// of the file, already read; `len` its size. `None` when no reader does: the file is
-/// then counted as unsupported. `Err` is the reason a document could not be read.
-pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64) -> Option<Result<Document, String>> {
+/// then counted as unsupported. `Err` is the reason a document could not be read. With
+/// the document comes the route that read it.
+pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64) -> Option<Result<(Route, Document), String>> {
     let ext = formats::extension(path);
     if head.starts_with(formats::LIT_MAGIC) {
         // Compressed, with a scheme of its own: nothing to salvage.
@@ -28,9 +29,9 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
             Err(e) => return formats::is_zipped_document(&ext).then(|| Err(e.to_string())),
         };
         return if docx::is_docx(&mut zip) {
-            Some(docx::convert(&mut zip).and_then(with_text))
+            Some(docx::convert(&mut zip).and_then(with_text).map(|d| (Route::Docx, d)))
         } else if odt::is_odt(&mut zip) {
-            Some(odt::convert(&mut zip).and_then(with_text))
+            Some(odt::convert(&mut zip).and_then(with_text).map(|d| (Route::Odt, d)))
         } else {
             None
         };
@@ -40,11 +41,11 @@ pub fn convert<R: Read + Seek>(path: &Path, head: &[u8], file: &mut R, len: u64)
     }
     if head.starts_with(formats::PDF_MAGIC) {
         // The same signature names a "PDF document" behind any extension since #274.
-        return Some(whole(file, len).and_then(pdf::convert));
+        return Some(whole(file, len).and_then(pdf::convert).map(|d| (Route::Pdf, d)));
     }
     // A document format without a reader: what text it holds in the open.
     let kind = salvage::kind(&ext, head)?;
-    Some(whole(file, len).and_then(|bytes| salvage::convert(kind, &ext, &bytes)))
+    Some(whole(file, len).and_then(|bytes| salvage::convert(kind, &ext, &bytes)).map(|d| (Route::Salvage(kind), d)))
 }
 
 /// The whole file in memory, for a reader that wants it so.
@@ -59,7 +60,7 @@ fn whole<R: Read + Seek>(file: &mut R, len: u64) -> Result<Vec<u8>, String> {
 
 /// An OLE file: a Word document, an encrypted `.docx`, or something else (a sheet, a
 /// Works file) that no reader here knows.
-fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Document, String>> {
+fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<(Route, Document), String>> {
     let claims_word = formats::is_word_binary(ext) || formats::is_zipped_document(ext);
     if len > MAX_SOURCE_BYTES && !claims_word && salvage::kind(ext, formats::OLE_MAGIC).is_none() {
         // Only a file that claims to be a document is reported; others are counted.
@@ -71,7 +72,7 @@ fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<Docum
     };
     if doc::has_stream(&bytes, "WordDocument") {
         match doc::convert(bytes) {
-            Ok(document) => Some(with_text(document)),
+            Ok(document) => Some(with_text(document).map(|d| (Route::Word, d))),
             Err(doc::Failure::Encrypted) => Some(Err(doc::Failure::Encrypted.reason())),
             // A Word file older or stranger than the reader takes, or a Word file
             // embedded in another program's file (a Works file, a message), which is
@@ -102,10 +103,10 @@ const OTHER_PROGRAMS_STREAMS: &[&str] = &["Workbook", "PowerPoint Document", "__
 /// text can be salvaged. Else `word_reason`, why the Word reader refused a file that
 /// claims to be Word's; else why nothing was salvaged; `None` for a file that is no
 /// document (a sheet, a message), which is counted.
-fn unread_ole(ext: &str, bytes: &[u8], word_reason: Option<String>) -> Option<Result<Document, String>> {
+fn unread_ole(ext: &str, bytes: &[u8], word_reason: Option<String>) -> Option<Result<(Route, Document), String>> {
     let salvaged = salvage::kind(ext, formats::OLE_MAGIC)
         .filter(|_| !OTHER_PROGRAMS_STREAMS.iter().any(|name| doc::has_stream(bytes, name)))
-        .map(|kind| salvage::convert(kind, ext, bytes));
+        .map(|kind| salvage::convert(kind, ext, bytes).map(|d| (Route::Salvage(kind), d)));
     match (salvaged, word_reason) {
         (Some(Ok(document)), _) => Some(Ok(document)),
         (_, Some(reason)) => Some(Err(reason)),

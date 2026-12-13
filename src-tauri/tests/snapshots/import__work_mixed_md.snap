@@ -9,6 +9,8 @@ updated: 2010-01-01 00:00 UTC
 -----
 ---
 topic: work
+imported_from: mixed.md
+imported_as: markdown
 ---
 Some **bold** markdown and *html italic* on the same line, with a [[Notes]] link and a #tag that should all survive the HTML cleanup without any escaping at all.
 

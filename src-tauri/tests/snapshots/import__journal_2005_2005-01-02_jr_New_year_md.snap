@@ -13,6 +13,8 @@ author_email: jan@example.org
 topic: journal
 tags: [journal]
 created: 2005-01-02
+imported_from: 2005-01-02 jr New year.md
+imported_as: markdown
 ---
 ## New year
 

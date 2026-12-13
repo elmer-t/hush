@@ -7,6 +7,8 @@ topic: mail
 subject: Ferry times for the café crew
 author: Jan de Vries
 author_email: jan@example.org
+imported_from: 00012.eml
+imported_as: mail
 ---
 Hi Piet,
 
