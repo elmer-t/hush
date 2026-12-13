@@ -57,6 +57,7 @@ pub fn run() {
         .manage(ActivityPanel::default())
         .manage(Downloads::default())
         .manage(StartupWindow::default())
+        .manage(crate::commands::opening::OpenTimings::default())
         .manage(ClosingTimings::default())
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
@@ -141,6 +142,7 @@ pub fn run() {
             commands::vault::forget_recent_vault,
             commands::vault::create_vault,
             commands::vault::open_vault,
+            commands::opening::vault_shown,
             commands::vault::stop_for_lock,
             commands::vault::lock_vault,
             commands::vault::vault_status,

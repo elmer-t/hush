@@ -23,7 +23,8 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// Below this much progress history there is no rate (or ETA) yet.
 const RATE_MIN_SPAN: Duration = Duration::from_secs(5);
 
-/// The background jobs, in the order the panel lists them.
+/// The background jobs, in the order the panel lists them, and the unlock itself
+/// ([`Job::Open`]), whose last run shows how long opening the vault took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Job {
@@ -42,12 +43,14 @@ pub enum Job {
     Migration,
     /// Re-deriving tags after the tag rules changed (`retag`).
     Retag,
+    /// Opening the vault, from Unlock until the first note is shown (#307).
+    Open,
     /// Returning free pages to the disk after unlock (`free_space`).
     FreeSpace,
 }
 
 impl Job {
-    pub const ALL: [Job; 9] = [
+    pub const ALL: [Job; 10] = [
         Job::Embedding,
         Job::Related,
         Job::Training,
@@ -56,6 +59,7 @@ impl Job {
         Job::Discover,
         Job::Migration,
         Job::Retag,
+        Job::Open,
         Job::FreeSpace,
     ];
 

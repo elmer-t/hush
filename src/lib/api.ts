@@ -1,8 +1,12 @@
 // Typed wrappers around the Rust commands. The backend owns all vault access.
+import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { startup, type ShownTimings } from "$lib/startup";
 import type { FrontendTimings } from "$lib/closing.svelte";
-import { invoke } from "@tauri-apps/api/core";
 import type { FolderSize } from "$lib/folderTree";
 import type { NotePosition } from "$lib/notePositions";
+
+/** Every command goes through the startup gate (#307): see `$lib/startup`. */
+const invoke = <T>(cmd: string, args?: InvokeArgs): Promise<T> => startup.run(cmd, () => tauriInvoke<T>(cmd, args));
 
 /** A vault's icon: IDs from `$lib/vaultIcons`. Stored in the vault only, so it exists only while unlocked. */
 export type VaultIcon = { icon: string; color: string };
@@ -301,6 +305,9 @@ export type Compacted = { beforeBytes: number; afterBytes: number; millis: numbe
 export type ApiError = { kind: string; message: string };
 
 export const LOCKED_EVENT = "vault-locked";
+/** A step of opening the vault as it starts (#307). */
+export const VAULT_OPENING_EVENT = "vault-opening";
+export type OpenStep = "passphrase" | "schema" | "trash" | "starting";
 /** Steps of a lock or close as they start, then the timings (#306); see closing.svelte.ts. */
 export const LOCKING_EVENT = "vault-locking";
 export const CLOSE_EVENT = "close-requested";
@@ -310,6 +317,8 @@ export const api = {
   forgetRecentVault: (path: string) => invoke<void>("forget_recent_vault", { path }),
   createVault: (path: string, passphrase: string) => invoke<VaultInfo>("create_vault", { path, passphrase }),
   openVault: (path: string, passphrase: string) => invoke<VaultInfo>("open_vault", { path, passphrase }),
+  /** The first note is shown (or there was none): records how long opening took (#307). */
+  vaultShown: (timings: ShownTimings) => invoke<void>("vault_shown", { timings }),
   /** Interrupts a running search and a compaction, without waiting for the vault (#306). */
   stopForLock: () => invoke<void>("stop_for_lock"),
   lockVault: (frontend: FrontendTimings) => invoke<void>("lock_vault", { frontend }),
@@ -548,7 +557,8 @@ export type ActivityJob =
   | "discover"
   | "migration"
   | "retag"
-  | "freeSpace";
+  | "freeSpace"
+  | "open";
 export type ActivityState = "idle" | "waiting" | "running" | "paused" | "stopped" | "failed";
 export type JobStatus = {
   job: ActivityJob;

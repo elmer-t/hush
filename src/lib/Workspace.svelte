@@ -58,6 +58,7 @@
   import ResizeHandle from "$lib/ResizeHandle.svelte";
   import { isReadingKey, leavesReadingOnEscape, ReadingMode } from "$lib/readingMode.svelte";
   import Settings from "$lib/Settings.svelte";
+  import { opening, shownTimings, startup } from "$lib/startup";
   import { closing } from "$lib/closing.svelte";
   import { notePositions } from "$lib/notePositions";
   import Sidebar from "$lib/Sidebar.svelte";
@@ -65,6 +66,11 @@
   import VaultIcon from "$lib/VaultIcon.svelte";
 
   let { vault }: { vault: VaultInfo } = $props();
+  // The last opened note goes to the vault before the other startup commands of the
+  // workspace and its panels, which mount after this line (#307).
+  startup.hold();
+  // Set until the last opened note has been read: the editor area says it is loading.
+  let firstLoad = $state(true);
   // The vault's icon, changed from Settings. Component state only: locking reloads the
   // page, and nothing of it is kept outside the vault (#241).
   // svelte-ignore state_referenced_locally (the workspace is mounted once per unlock)
@@ -301,8 +307,28 @@
 
   /** Reopens the note that was open when the app was last left, unless one was opened since. */
   async function restoreLastOpened() {
-    const note = await api.lastOpenedNote().catch(() => null);
+    let note: OpenedNote | null = null;
+    try {
+      note = await api.lastOpenedNote();
+    } catch {
+      // No note to show; the workspace works without it.
+    } finally {
+      startup.release();
+    }
+    const noteAt = performance.now();
     if (note && !opened) show(note, false, true);
+    firstLoad = false;
+    void reportShown(noteAt, note !== null);
+  }
+
+  /** Records how long opening the vault took, once the first note is painted (#307). */
+  async function reportShown(noteAt: number, note: boolean) {
+    await tick();
+    // The frame after the next one has painted the note.
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const timings = shownTimings(opening, noteAt, performance.now(), note);
+    opening.clickedAt = opening.openedAt = null;
+    if (timings) void api.vaultShown(timings).catch(() => {});
   }
 
   async function loadAutoLock() {
@@ -1018,6 +1044,9 @@
       {#if reloading}
         <!-- Shown only when the vault is slow to answer: the text fades in after a moment. -->
         <div class="empty"><p class="muted late" role="status">Opening the note…</p></div>
+      {:else if firstLoad && !opened}
+        <!-- Right after unlock, until the last opened note has been read (#307). -->
+        <div class="empty"><p class="muted" role="status">Opening the last note…</p></div>
       {:else if opened}
         {#key `${opened.note.id}:${editorRevision}`}
           <NoteEditor

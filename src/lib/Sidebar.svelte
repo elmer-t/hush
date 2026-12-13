@@ -105,6 +105,8 @@
   // Tree until the vault's stored choice has loaded.
   let view = $state<SidebarView>("tree");
   let folders = $state<string[]>([]);
+  // False until the folder list first arrives: the tree says it is loading (#307).
+  let foldersLoaded = $state(false);
   // Each folder's own bytes, loaded with the folder list but kept apart from it: a save
   // changes these numbers and not the paths, so the trees aren't rebuilt for it.
   let folderSizes = $state<FolderSize[]>([]);
@@ -379,6 +381,7 @@
     } catch (e) {
       error = errorMessage(e);
     }
+    foldersLoaded = true;
     await sized;
   }
 
@@ -831,6 +834,8 @@
       onaccept={onaccepttag}
       onreject={onrejecttag}
     />
+  {:else if view === "tree" && !searching && !foldersLoaded}
+    <p class="loading muted" role="status">Loading the folders…</p>
   {:else if view === "tree" && !searching}
     <div class="explorer">
       <ExplorerTree
@@ -855,7 +860,9 @@
       />
     </div>
   {:else}
-    {#if view === "recent"}
+    {#if view === "recent" && !foldersLoaded}
+      <p class="loading muted" role="status">Loading the folders…</p>
+    {:else if view === "recent"}
       <div class="folders" class:unscoped={searching && queryFolder === null && selectedFolder !== null}>
         <FolderTree
           folders={allFolders}
@@ -1307,6 +1314,11 @@
   .n {
     font-size: var(--fs-sm);
     color: var(--muted);
+  }
+
+  .loading {
+    margin: 12px;
+    font-size: var(--fs-sm);
   }
 
   .trash.open .n {

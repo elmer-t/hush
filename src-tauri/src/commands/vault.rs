@@ -8,15 +8,17 @@ use zeroize::Zeroizing;
 
 use std::time::Instant;
 
+use super::opening::{Opened, OpenTimings, StepClock};
 use super::{LOCKED_EVENT, LOCKING_EVENT, Result, activity, embeddings, training};
 use crate::activity::{Job, count};
 use crate::config::Config;
-use crate::db::{self, Compacted, UpgradeStep, Vault, VaultIcon, VaultSpace};
+use crate::db::{self, Compacted, OpenStep, UpgradeStep, Vault, VaultIcon, VaultSpace};
 use crate::session::{self, LockReason, LockStep, LockTimings, Session};
 
 /// Emitted with a [`crate::db::Upgrade`] while opening a vault runs a migration that
 /// rebuilds derived data, so the unlock screen can show progress.
 pub const VAULT_UPGRADE_EVENT: &str = "vault-upgrade";
+
 
 #[derive(Serialize)]
 pub struct VaultInfo {
@@ -71,7 +73,7 @@ pub async fn create_vault(
     // Only here, not in `Vault::create`: a vault made by the app starts with the README
     // (#177), one made by a test or a benchmark starts empty.
     vault.add_readme()?;
-    unlock(&app, &session, &config, vault, path)
+    unlock(&app, &session, &config, vault, path, &mut StepClock::new(None))
 }
 
 #[tauri::command]
@@ -85,12 +87,15 @@ pub async fn open_vault(
     let passphrase = Zeroizing::new(passphrase);
     let started = Instant::now();
     let mut upgraded = None;
-    let vault = Vault::open_with_progress(&path, &passphrase, &mut |progress| {
+    let mut clock = StepClock::new(Some(&app));
+    let vault = Vault::open_with_steps(&path, &passphrase, &mut |step| clock.step(step), &mut |progress| {
         upgraded = Some(progress);
         let _ = app.emit(VAULT_UPGRADE_EVENT, progress);
     })?;
     let opened = started.elapsed();
-    let info = unlock(&app, &session, &config, vault, path)?;
+    let info = unlock(&app, &session, &config, vault, path, &mut clock)?;
+    // Kept until the workspace reports the first note shown (see `vault_shown`).
+    app.state::<OpenTimings>().set(Opened { generation: session.generation(), steps: clock.finish() });
     // The migration ran before the workspace (and its Activity panel) existed: it shows
     // as the last run.
     if let Some(upgrade) = upgraded {
@@ -107,10 +112,19 @@ pub async fn open_vault(
     Ok(info)
 }
 
-fn unlock(app: &AppHandle, session: &Session, config: &Config, vault: Vault, path: PathBuf) -> Result<VaultInfo> {
+fn unlock(
+    app: &AppHandle,
+    session: &Session,
+    config: &Config,
+    vault: Vault,
+    path: PathBuf,
+    clock: &mut StepClock<'_>,
+) -> Result<VaultInfo> {
     // An icon that can't be read must not keep the user out of the vault.
     let icon = vault.vault_icon().unwrap_or_default();
+    clock.step(OpenStep::Trash);
     let generation = session.unlock(vault, path.clone())?;
+    clock.step(OpenStep::Starting);
     embeddings::start(app, generation);
     training::start(app, generation);
     training::start_retag(app, generation);
