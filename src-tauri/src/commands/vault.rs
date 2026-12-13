@@ -8,11 +8,11 @@ use zeroize::Zeroizing;
 
 use std::time::Instant;
 
-use super::{LOCKED_EVENT, Result, activity, embeddings, training};
+use super::{LOCKED_EVENT, LOCKING_EVENT, Result, activity, embeddings, training};
 use crate::activity::{Job, count};
 use crate::config::Config;
 use crate::db::{self, Compacted, UpgradeStep, Vault, VaultIcon, VaultSpace};
-use crate::session::{self, Session};
+use crate::session::{self, LockReason, LockStep, LockTimings, Session};
 
 /// Emitted with a [`crate::db::Upgrade`] while opening a vault runs a migration that
 /// rebuilds derived data, so the unlock screen can show progress.
@@ -121,10 +121,82 @@ fn unlock(app: &AppHandle, session: &Session, config: &Config, vault: Vault, pat
     Ok(VaultInfo::new(path, icon))
 }
 
+/// Payload of [`LOCKING_EVENT`]: why the vault locks, and the step starting now, or the
+/// timings once it is done.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockProgress {
+    reason: LockReason,
+    step: Option<LockStep>,
+    timings: Option<LockTimings>,
+}
+
+/// Reports lock `reason`'s steps to the frontend.
+pub fn report_lock_step(app: &AppHandle, reason: LockReason) -> impl FnMut(LockStep) + '_ {
+    move |step| {
+        let _ = app.emit(LOCKING_EVENT, LockProgress { reason, step: Some(step), timings: None });
+    }
+}
+
+/// Tells the frontend the lock is done and how long it took, then that it locked; logs
+/// the timings. Nothing is emitted when no vault was open.
+pub fn report_locked(app: &AppHandle, reason: LockReason, frontend: &FrontendLockTimings, timings: Option<LockTimings>) {
+    log_lock(reason, frontend, timings);
+    if let Some(timings) = timings {
+        let _ = app.emit(LOCKING_EVENT, LockProgress { reason, step: None, timings: Some(timings) });
+        let _ = app.emit(LOCKED_EVENT, reason);
+    }
+}
+
+/// The steps of a lock the frontend ran before calling the backend (#306), in ms.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendLockTimings {
+    /// Saving the open note's pending edits.
+    pub save_ms: Option<u64>,
+    /// Saving the graph settings.
+    pub graph_ms: Option<u64>,
+}
+
+/// One line on stderr per lock, with the duration of each step, so a slow lock can be
+/// explained (#306). Durations only, no note content.
+pub fn log_lock(reason: LockReason, frontend: &FrontendLockTimings, timings: Option<LockTimings>) {
+    eprintln!("hush: {}", lock_log_line(reason, frontend, timings));
+}
+
+fn lock_log_line(reason: LockReason, frontend: &FrontendLockTimings, timings: Option<LockTimings>) -> String {
+    let reason = reason.name();
+    let mut steps = Vec::new();
+    if let Some(ms) = frontend.save_ms {
+        steps.push(format!("saving the open note {ms} ms"));
+    }
+    if let Some(ms) = frontend.graph_ms {
+        steps.push(format!("graph layout {ms} ms"));
+    }
+    let front = frontend.save_ms.unwrap_or(0) + frontend.graph_ms.unwrap_or(0);
+    let Some(t) = timings else {
+        return format!("lock ({reason}): no vault was open; {}", steps.join(", "));
+    };
+    steps.push(format!("waiting for the vault {} ms", t.wait_ms));
+    steps.push(format!("related notes index {} ms", t.related_ms));
+    steps.push(format!("closing the vault {} ms", t.close_ms));
+    format!("locked ({reason}) in {} ms: {}", front + t.total_ms(), steps.join(", "))
+}
+
+/// The first thing Lock does, before it saves anything: interrupts a running search
+/// (and cancels a waiting one) and cancels a running compaction, so the save and the
+/// lock that follow don't queue behind them (#306). Doesn't wait for the vault, but
+/// stays off the main thread like every command that touches the session.
 #[tauri::command(async)]
-pub fn lock_vault(app: AppHandle, session: State<'_, Session>) {
-    session.lock();
-    let _ = app.emit(LOCKED_EVENT, "manual");
+pub fn stop_for_lock(session: State<'_, Session>) {
+    session.stop_for_lock();
+}
+
+/// Locks the vault; `frontend` holds the timings of the steps the frontend ran first.
+#[tauri::command(async)]
+pub fn lock_vault(app: AppHandle, session: State<'_, Session>, frontend: Option<FrontendLockTimings>) {
+    let timings = session.lock_with(&mut report_lock_step(&app, LockReason::Manual));
+    report_locked(&app, LockReason::Manual, &frontend.unwrap_or_default(), timings);
 }
 
 #[tauri::command(async)]
@@ -214,7 +286,46 @@ pub async fn compact_vault(app: AppHandle) -> Result<Compacted> {
 }
 
 /// Exits after the frontend has saved pending edits; the vault is locked on exit.
+/// `frontend` holds the timing of that save, logged with the lock's (#306).
 #[tauri::command]
-pub fn exit_app(app: AppHandle) {
+pub fn exit_app(app: AppHandle, frontend: Option<FrontendLockTimings>) {
+    if let Some(frontend) = frontend {
+        app.state::<ClosingTimings>().set(frontend);
+    }
     app.exit(0);
+}
+
+/// The frontend's close timings, kept from `exit_app` for the lock on exit to log.
+#[derive(Default)]
+pub struct ClosingTimings(std::sync::Mutex<Option<FrontendLockTimings>>);
+
+impl ClosingTimings {
+    fn set(&self, timings: FrontendLockTimings) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(timings);
+    }
+
+    /// The timings `exit_app` got, once; none if it wasn't called.
+    pub fn take(&self) -> FrontendLockTimings {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_log_line_names_every_step() {
+        let frontend = FrontendLockTimings { save_ms: Some(120), graph_ms: Some(5) };
+        let timings = LockTimings { wait_ms: 900, related_ms: 3, close_ms: 40 };
+        assert_eq!(
+            lock_log_line(LockReason::Manual, &frontend, Some(timings)),
+            "locked (manual) in 1068 ms: saving the open note 120 ms, graph layout 5 ms, \
+             waiting for the vault 900 ms, related notes index 3 ms, closing the vault 40 ms"
+        );
+        assert_eq!(
+            lock_log_line(LockReason::Idle, &FrontendLockTimings::default(), Some(timings)),
+            "locked (idle) in 943 ms: waiting for the vault 900 ms, related notes index 3 ms, closing the vault 40 ms"
+        );
+    }
 }
