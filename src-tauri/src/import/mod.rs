@@ -327,8 +327,10 @@ pub enum Route {
     Code,
     Docx,
     Odt,
-    /// A Word binary file (Word 97 and later) the Word reader took.
+    /// A Word binary file of Word 97 or later that the Word reader took.
     Word,
+    /// One in the older format of Word 6 and Word 95.
+    Word6,
     Pdf,
     Mail,
     WebArchive,
@@ -355,6 +357,7 @@ impl Route {
             Route::Docx => "docx",
             Route::Odt => "odt",
             Route::Word => "word",
+            Route::Word6 => "word-6-95",
             Route::Pdf => "pdf",
             Route::Mail => "mail",
             Route::WebArchive => "web-archive",
@@ -567,8 +570,11 @@ fn finish(rel: &Path, origin: &[String], modified: i64, rules: &[CompiledRule], 
     let path = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let folder = markdown::normalize_folder(&rel.parent().map(|p| p.to_string_lossy()).unwrap_or_default());
     let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    // A reader's Markdown has no frontmatter of its own: a first line of dashes is text.
-    let text = if format.is_none() && text.starts_with("---") { format!("\\{text}") } else { text };
+    // A reader's Markdown has no frontmatter of its own, and neither has converted HTML
+    // or RTF: a first line of dashes is text. Every note gets frontmatter, so left as
+    // it is the text up to the next such line would be taken for it.
+    let converted = matches!(format, None | Some(Format::Html | Format::Rtf));
+    let text = if converted && text.starts_with("---") { format!("\\{text}") } else { text };
 
     let (yaml, content_start) = match markdown::split_frontmatter(&text).filter(|_| has_frontmatter) {
         Some((yaml, end)) => {
@@ -615,7 +621,7 @@ fn finish(rel: &Path, origin: &[String], modified: i64, rules: &[CompiledRule], 
     }
     // Last, so neither a rule nor the file's own frontmatter has a say in them.
     let origin: Vec<String> = origin.iter().map(|name| name.replace(char::is_control, " ")).collect();
-    body = markdown::set_frontmatter_field(&body, IMPORTED_FROM_KEY, &origin);
+    body = markdown::set_frontmatter_text(&body, IMPORTED_FROM_KEY, &origin);
     body = markdown::set_frontmatter_field(&body, IMPORTED_AS_KEY, &[route.as_str().to_string()]);
     let (created_at, created_from) = match document.created_at {
         Some(ms) if document.fields_win => {

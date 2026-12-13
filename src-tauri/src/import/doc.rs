@@ -56,6 +56,17 @@ impl Failure {
     }
 }
 
+/// Whether the Word file `ole` is in the format of Word 6 and Word 95, which the
+/// reader reads another way than Word 97 and later: the first two bytes of its text
+/// stream say so. The reader opens the file the same way, so a file that would stop
+/// this stops the reader too.
+pub fn is_word_6(ole: &[u8]) -> bool {
+    let Ok(mut container) = office_oxide::cfb::CfbReader::new(Cursor::new(ole)) else { return false };
+    let Ok(stream) = container.open_stream("WordDocument") else { return false };
+    // Word 6 and 95 for Windows, and the three of Word 6 for the Macintosh.
+    matches!(stream.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]])), Some(0xA5DC | 0xA697..=0xA699))
+}
+
 /// Converts a Word binary file. The reader wants to own the bytes.
 pub fn convert(bytes: Vec<u8>) -> Result<Document, Failure> {
     let mut options = ParseOptions::default();

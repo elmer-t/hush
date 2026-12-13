@@ -71,8 +71,9 @@ fn ole<R: Read + Seek>(ext: &str, file: &mut R, len: u64) -> Option<Result<(Rout
         Err(reason) => return Some(Err(reason)),
     };
     if doc::has_stream(&bytes, "WordDocument") {
+        let route = if doc::is_word_6(&bytes) { Route::Word6 } else { Route::Word };
         match doc::convert(bytes) {
-            Ok(document) => Some(with_text(document).map(|d| (Route::Word, d))),
+            Ok(document) => Some(with_text(document).map(|d| (route, d))),
             Err(doc::Failure::Encrypted) => Some(Err(doc::Failure::Encrypted.reason())),
             // A Word file older or stranger than the reader takes, or a Word file
             // embedded in another program's file (a Works file, a message), which is

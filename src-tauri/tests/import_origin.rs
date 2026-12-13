@@ -76,7 +76,9 @@ fn every_route_has_its_own_value() {
         ("office/ferry-libreoffice.docx", "docx"),
         ("office/ferry-libreoffice.odt", "odt"),
         ("word/ferry-libreoffice.doc", "word"),
-        ("word/poi-Word6.doc", "word"),
+        ("word/poi-simple.doc", "word"),
+        ("word/poi-Word6.doc", "word-6-95"),
+        ("word/poi-Word95.doc", "word-6-95"),
         ("pdf/report-libreoffice.pdf", "pdf"),
         ("mail/Ferry times.eml", "mail"),
         ("mail/post.nws", "mail"),
@@ -135,6 +137,9 @@ fn a_file_out_of_an_archive_names_the_archive_and_itself() {
         ("more.zip", &inner),
         ("books/harbour.epub", &fixture("epub/harbour-epub3.epub")),
         ("packed.txt.gz", &fixture("archive/notes.txt.gz")),
+        ("letters/ferry.docx", &fixture("office/ferry-libreoffice.docx")),
+        ("books/harbour-palmdoc.pdb", &fixture("kindle/harbour-palmdoc.pdb")),
+        ("zz last.txt", b"The ferry was late.\n"),
     ]);
     std::fs::write(scratch.path().join("Old letters.zip"), outer).unwrap();
     std::fs::write(scratch.path().join("notes.txt.gz"), fixture("archive/notes.txt.gz")).unwrap();
@@ -156,8 +161,10 @@ fn a_file_out_of_an_archive_names_the_archive_and_itself() {
     for (rel, from, route) in chapters {
         assert_eq!((from, route.as_str()), (&strings(&["Old letters.zip", "harbour.epub"]), "epub"), "{rel}");
     }
-    // Nothing of one entry is left on the next: the archives of a note are its own.
-    assert!(notes.iter().all(|(_, from, _)| from[0] == "Old letters.zip" && from.len() <= 3), "{notes:?}");
+    assert_eq!(of("Old letters/letters/ferry.docx"), (strings(&["Old letters.zip", "ferry.docx"]), "docx"));
+    assert_eq!(of("Old letters/books/harbour-palmdoc.pdb"), (strings(&["Old letters.zip", "harbour-palmdoc.pdb"]), "palm"));
+    // After the archive inside it, a file is again in the outer archive only.
+    assert_eq!(of("Old letters/zz last.txt"), (strings(&["Old letters.zip", "zz last.txt"]), "text"));
 
     assert_eq!(origins(scratch.path(), "notes.txt.gz"), [("notes.txt".into(), strings(&["notes.txt.gz", "notes.txt"]), "text".into())]);
     for (rel, from, route) in origins(scratch.path(), "book.zip") {
@@ -198,6 +205,29 @@ fn neither_a_rule_nor_the_file_changes_where_a_note_came_from() {
     }
     let note = import::prepare(scratch.path(), Path::new("harbour notes.md"), &rules).unwrap();
     assert!(note.body.contains("kept: yes"), "{}", note.body);
+
+    // Written with quotes it is the same key: twice in the frontmatter, none would be read.
+    let quoted = "---\n\"imported_from\": elsewhere.doc\n'imported_as': word\nkept: yes\n---\nThe ferry was late.\n";
+    std::fs::write(scratch.path().join("quoted.md"), quoted).unwrap();
+    let note = import::prepare(scratch.path(), Path::new("quoted.md"), &[]).unwrap();
+    assert_eq!(origin(&note.body), (vec!["quoted.md".to_string()], vec!["markdown".to_string()]), "{}", note.body);
+    assert!(markdown::frontmatter_is_valid(markdown::split_frontmatter(&note.body).unwrap().0), "{}", note.body);
+}
+
+#[test]
+fn text_that_starts_with_a_line_of_dashes_is_not_taken_for_frontmatter() {
+    let scratch = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: &[u8]| std::fs::write(scratch.path().join(name), bytes).unwrap();
+    write("page.html", b"<html><body><hr><p>Above the second line.</p><hr><p>Below it.</p></body></html>");
+    write("dashes.html", b"<html><body><p>---</p><p>Above the second line.</p><p>---</p><p>Below it.</p></body></html>");
+    write("letter.rtf", br"{\rtf1\ansi ---\par Above the second line.\par ---\par Below it.}");
+    for (name, expected) in [("page.html", "html"), ("dashes.html", "html"), ("letter.rtf", "rtf")] {
+        let note = import::prepare(scratch.path(), Path::new(name), &[]).unwrap();
+        assert_eq!(origin(&note.body), (vec![name.to_string()], vec![expected.to_string()]), "{}", note.body);
+        let (yaml, end) = markdown::split_frontmatter(&note.body).unwrap();
+        assert!(!yaml.contains("Above"), "{}", note.body);
+        assert!(note.body[end..].contains("Above the second line.") && note.body[end..].contains("Below it."), "{}", note.body);
+    }
 }
 
 #[test]
@@ -209,6 +239,12 @@ fn a_file_name_is_kept_as_it_is_and_never_with_a_path() {
         "- dash first.md",
         "'quoted' \"name\".txt",
         "true",
+        "00012",
+        "007.txt",
+        "0x10",
+        "+5",
+        "1e3",
+        "2004-03-12",
         "café Ünïcode ✓.txt",
         "no extension",
         "Two.Dots.TXT",
@@ -223,6 +259,11 @@ fn a_file_name_is_kept_as_it_is_and_never_with_a_path() {
         let root = scratch.path().to_string_lossy();
         assert!(!note.body.contains("deep/") && !note.body.contains(root.as_ref()), "{}", note.body);
     }
+
+    // The spaces around a name are part of it.
+    std::fs::write(scratch.path().join(" spaced .txt"), "The ferry was late.\n").unwrap();
+    let note = import::prepare(scratch.path(), Path::new(" spaced .txt"), &[]).unwrap();
+    assert!(note.body.contains("\nimported_from: \" spaced .txt\"\n"), "{}", note.body);
 
     // A name out of an archive can hold what no file system gives: the note stays readable.
     let odd = zip_of(&[("tab\there\u{1}.txt", b"The ferry was late.\n"), ("line\nbreak.txt", b"The ferry was late.\n")]);
