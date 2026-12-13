@@ -543,15 +543,13 @@ impl Vault {
         Ok(count as usize)
     }
 
+    /// The tags, topics, authors and attribute keys the filters offer. Reads only indexes:
+    /// see [`TOPICS_SQL`].
     pub fn facets(&self) -> Result<Facets> {
         Ok(Facets {
-            tags: self.strings(
-                "SELECT t.name FROM tags t
-                 WHERE EXISTS (SELECT 1 FROM note_tags nt WHERE nt.tag_id = t.id) ORDER BY t.name COLLATE NOCASE, t.name",
-                [],
-            )?,
-            topics: self.strings("SELECT DISTINCT topic FROM notes WHERE topic IS NOT NULL AND deleted_at IS NULL ORDER BY topic", [])?,
-            authors: self.strings("SELECT DISTINCT author FROM notes WHERE author IS NOT NULL AND deleted_at IS NULL ORDER BY author", [])?,
+            tags: self.strings(TAGS_SQL, [])?,
+            topics: self.strings(TOPICS_SQL, [])?,
+            authors: self.strings(AUTHORS_SQL, [])?,
             attribute_keys: self.strings("SELECT DISTINCT key FROM note_attributes ORDER BY key", [])?,
         })
     }
@@ -566,6 +564,18 @@ impl Vault {
         Ok(rows)
     }
 }
+
+/// The topic and author facets read the covering index `notes_list_folder`, which holds
+/// both columns and `deleted_at`. Left to itself SQLite picks `notes_topic` /
+/// `notes_author` and fetches each note's row to test `deleted_at`, which was added by
+/// `ALTER TABLE` and so sits after `body`: that reads the body of every note with a topic
+/// or author. Scanning the index and sorting its distinct values is far cheaper.
+const TOPICS_SQL: &str = "SELECT DISTINCT topic FROM notes INDEXED BY notes_list_folder
+     WHERE topic IS NOT NULL AND deleted_at IS NULL ORDER BY topic";
+const AUTHORS_SQL: &str = "SELECT DISTINCT author FROM notes INDEXED BY notes_list_folder
+     WHERE author IS NOT NULL AND deleted_at IS NULL ORDER BY author";
+const TAGS_SQL: &str = "SELECT t.name FROM tags t
+     WHERE EXISTS (SELECT 1 FROM note_tags nt WHERE nt.tag_id = t.id) ORDER BY t.name COLLATE NOCASE, t.name";
 
 /// The notes a filtered meaning search may return (see [`Vault::search_filter_ids`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -755,7 +765,7 @@ fn clean_snippet(snippet: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadFilter, SearchQuery, browse_sql, clean_snippet, filters, fts_query, phrase_query};
+    use super::{AUTHORS_SQL, ReadFilter, SearchQuery, TAGS_SQL, TOPICS_SQL, browse_sql, clean_snippet, filters, fts_query, phrase_query};
     use crate::db::Vault;
 
     /// The query plan of a search without text, as `search_page` runs it.
@@ -769,6 +779,45 @@ mod tests {
             out.push(r.get::<_, String>(3).unwrap());
         }
         out.join("\n")
+    }
+
+    fn plan_of(vault: &Vault, sql: &str) -> String {
+        let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().unwrap() {
+            out.push(r.get::<_, String>(3).unwrap());
+        }
+        out.join("\n")
+    }
+
+    /// The facet lists never read a row of `notes` (#304): the note's row holds its body.
+    #[test]
+    fn facets_read_only_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
+        for sql in [TOPICS_SQL, AUTHORS_SQL] {
+            let plan = plan_of(&vault, sql);
+            assert!(plan.contains("COVERING INDEX notes_list_folder"), "{plan}");
+            assert!(!plan.contains("SEARCH notes USING INDEX") && !plan.contains("PRIMARY KEY"), "{plan}");
+        }
+        let tags = plan_of(&vault, TAGS_SQL);
+        assert!(!tags.contains("notes ") && !tags.contains("notes\n"), "the tag list doesn't touch notes: {tags}");
+    }
+
+    /// Topics and authors are distinct, sorted, and leave out trashed notes.
+    #[test]
+    fn facets_list_live_topics_and_authors_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
+        vault.create_note("a", "One", "---\nauthor: Zed\ntopic: birds\n---\nx").unwrap();
+        vault.create_note("b", "Two", "---\nauthor: Ann\ntopic: birds\n---\nx").unwrap();
+        let gone = vault.create_note("a", "Three", "---\nauthor: Gone\ntopic: trash\n---\nx").unwrap();
+        vault.create_note("a", "Four", "no metadata").unwrap();
+        vault.trash_note(gone).unwrap();
+        let f = vault.facets().unwrap();
+        assert_eq!(f.authors, ["Ann", "Zed"]);
+        assert_eq!(f.topics, ["birds"]);
     }
 
     /// A text search in a folder holding a small part of the vault finds the folder's
