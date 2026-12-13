@@ -8,10 +8,14 @@ use std::ffi::OsString;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use super::document::Failure;
 use super::documents::MAX_SOURCE_BYTES;
 use super::rules::CompiledRule;
 use super::zipfile::{self, Archive};
-use super::{Entry, PrepareError, Route, Tree, book, docx, epub, file_name, formats, mobi, odt, origin, prepare_from, scan_tree};
+use super::{
+    Entry, MAX_TEXT_BYTES, PrepareError, Route, Tree, book, docx, epub, file_name, formats, mobi, odt, origin, prepare_from,
+    raw_text_entry, scan_tree,
+};
 
 /// Entries (files and folders) an archive on disk may hold, archives inside it included.
 pub const MAX_ENTRIES: usize = 10_000;
@@ -66,30 +70,38 @@ pub fn is_archive(rel: &Path) -> bool {
     matches!(kind.as_str(), "zip" | "gz" | "epub") || mobi::has_extension(rel)
 }
 
-/// The notes of a Kindle or Palm book at `rel`, whose whole file is `bytes`: a
-/// folder of chapters, or one entry when it is no book or cannot be read. `archives`
+/// The notes of a Kindle or Palm book at `rel` of `len` bytes: a folder of chapters,
+/// or one entry when it is no book or cannot be read. `bytes` is the whole file, or
+/// for a file that is no book (by [`mobi::kind`]) may be only its start. `archives`
 /// are the archives the book is in, as for [`prepare_from`].
 pub fn expand_palm(
     rel: &Path,
     archives: &[String],
     bytes: &[u8],
+    len: u64,
     modified: i64,
     rules: &[CompiledRule],
     unpacked: &mut u64,
 ) -> Vec<Entry> {
     let one = |result| vec![Entry { rel: rel.to_path_buf(), result }];
+    let failed = |failure| {
+        let whole = (bytes.len() as u64 == len).then(|| bytes.to_vec());
+        vec![raw_text_entry(rel, archives, whole, modified, rules, failure)]
+    };
     match mobi::kind(bytes) {
         // `.pdb` and `.prc` are names of other things too (debug symbols, Palm
         // programs): counted by the extension, like any file that is not read.
         mobi::Kind::Other if matches!(formats::extension(rel).as_str(), "pdb" | "prc") => one(Err(PrepareError::Unsupported)),
-        // The other names say Kindle book: this one is damaged.
-        mobi::Kind::Other => vec![skip(rel, "damaged or not a readable e-book (it does not start as a Kindle book does)")],
+        // The other names say Kindle book: this one is damaged, or text with a wrong name.
+        mobi::Kind::Other => {
+            failed(Failure::Damaged("damaged or not a readable e-book (it does not start as a Kindle book does)".into()))
+        }
         mobi::Kind::Unread(format) => one(Err(PrepareError::UnsupportedDocument(format.into()))),
         mobi::Kind::Mobi | mobi::Kind::PalmDoc => match mobi::read_counted(bytes, unpacked) {
             Ok((route, book)) => {
                 book::entries(rel, &formats::extension(rel), route, &origin(archives, rel), book, modified, rules)
             }
-            Err(reason) => vec![skip(rel, reason)],
+            Err(failure) => failed(failure),
         },
     }
 }
@@ -97,24 +109,38 @@ pub fn expand_palm(
 /// The notes of a zip at `rel`: one entry per file in it, under a folder named after
 /// the archive, or one entry for the archive when it is refused or holds nothing to
 /// import. A zip that is a Word or OpenDocument file is that document.
-pub fn expand_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Context) -> Vec<Entry> {
+pub fn expand_zip<R: Read + Seek>(rel: &Path, mut reader: R, len: u64, context: &mut Context) -> Vec<Entry> {
     let counted = (context.ignored, context.page_assets);
     let outer = context.archives.len();
-    let read = read_zip(rel, reader, len, context);
+    let read = read_zip(rel, &mut reader, len, context);
     context.archives.truncate(outer);
     match read {
         Ok(entries) => entries,
-        Err(reason) => {
+        Err(failure) => {
             // Refused whole: what was counted inside it does not count either.
             (context.ignored, context.page_assets) = counted;
-            vec![skip(rel, reason)]
+            vec![failed_archive(rel, &mut reader, len, context, failure)]
         }
     }
 }
 
+/// The entry of an archive at `rel` of `len` bytes, read from `reader`, that its
+/// reader turned down with `failure`: the archive as raw text when it could not be
+/// parsed and is text, else the reader's reason.
+fn failed_archive<R: Read + Seek>(rel: &Path, reader: &mut R, len: u64, context: &Context, failure: Failure) -> Entry {
+    let whole = || {
+        let mut bytes = Vec::with_capacity(len as usize);
+        reader.seek(SeekFrom::Start(0)).ok()?;
+        reader.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == len).then_some(bytes)
+    };
+    let bytes = (matches!(failure, Failure::Damaged(_)) && len <= MAX_TEXT_BYTES).then(whole).flatten();
+    raw_text_entry(rel, &context.archives, bytes, context.modified, context.rules, failure)
+}
+
 /// [`expand_zip`], or why the archive is refused whole.
-fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Context) -> Result<Vec<Entry>, String> {
-    let mut zip = Archive::open(reader).map_err(|e| e.to_string())?;
+fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Context) -> Result<Vec<Entry>, Failure> {
+    let mut zip = Archive::open(reader)?;
     if epub::is_epub(&zip) {
         // A book, also behind a `.zip` name: a folder of its chapters.
         let book = epub::read(&mut zip, &mut context.budget)?;
@@ -122,7 +148,7 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
         return Ok(book::entries(rel, "epub", Route::Epub, &origin, book, context.modified, context.rules));
     }
     if formats::extension(rel) == "epub" {
-        return Err("damaged or not an EPUB book (no container file)".into());
+        return Err(Failure::Damaged("damaged or not an EPUB book (no container file)".into()));
     }
     if docx::is_docx(&mut zip) || odt::is_odt(&mut zip) {
         let mut reader = zip.into_inner();
@@ -133,32 +159,35 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
         return Ok(vec![Entry { rel: rel.to_path_buf(), result }]);
     }
     if zip.len() > MAX_ENTRIES {
-        return Err(format!("{} entries in the archive; up to {MAX_ENTRIES} are read", zip.len()));
+        return Err(Failure::Refused(format!("{} entries in the archive; up to {MAX_ENTRIES} are read", zip.len())));
     }
     if zip.len() > context.entries {
-        return Err(format!("more than {MAX_ENTRIES} entries in the archive it is in; up to {MAX_ENTRIES} are read"));
+        return Err(Failure::Refused(format!(
+            "more than {MAX_ENTRIES} entries in the archive it is in; up to {MAX_ENTRIES} are read"
+        )));
     }
     context.entries -= zip.len();
     let listed: Vec<Option<zipfile::Entry>> = (0..zip.len()).map(|i| zip.entry(i)).collect();
     let nameless = listed.iter().filter(|e| e.is_none()).count();
     let entries: Vec<zipfile::Entry> = listed.into_iter().flatten().filter(|e| !e.is_dir).collect();
     if entries.iter().any(|e| e.encrypted) {
-        return Err("password-protected".into());
+        return Err(Failure::Refused("password-protected".into()));
     }
     let shown = |name: &str| name.chars().take(60).collect::<String>();
     if let Some(entry) = entries.iter().find(|e| !zipfile::is_safe_name(&e.name)) {
-        return Err(format!("an entry with an unsafe path ('{}')", shown(&entry.name)));
+        return Err(Failure::Refused(format!("an entry with an unsafe path ('{}')", shown(&entry.name))));
     }
     let too_deep = |e: &&zipfile::Entry| e.name.len() > MAX_NAME_BYTES || e.name.split('/').count() > MAX_FOLDER_DEPTH;
     if let Some(entry) = entries.iter().find(too_deep) {
-        return Err(format!(
+        return Err(Failure::Refused(format!(
             "an entry with a path longer than {MAX_NAME_BYTES} bytes or deeper than {MAX_FOLDER_DEPTH} folders ('{}…')",
             shown(&entry.name)
-        ));
+        )));
     }
 
     let tree = ZipTree::new(&entries);
-    let scan = scan_tree(&tree).map_err(|_| "damaged or not a zip file (its folders could not be listed)")?;
+    let scan = scan_tree(&tree)
+        .map_err(|_| Failure::Damaged("damaged or not a zip file (its folders could not be listed)".into()))?;
     let folder = rel.with_extension("");
     // Pictures and the like are counted by their name and never unpacked.
     let read = |file: &Path| is_archive(file) || !formats::never_text(file);
@@ -167,10 +196,10 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
     };
     let (unpacked, packed) = (sizes(|e| e.size), sizes(|e| e.compressed_size).max(1));
     if unpacked > MAX_UNPACKED_BYTES {
-        return Err(too_large());
+        return Err(Failure::Refused(too_large()));
     }
     if unpacked > RATIO_FLOOR_BYTES && unpacked / packed > MAX_RATIO {
-        return Err(format!("unpacks to {} times its size; up to {MAX_RATIO} times is read", unpacked / packed));
+        return Err(Failure::Refused(format!("unpacks to {} times its size; up to {MAX_RATIO} times is read", unpacked / packed)));
     }
 
     // Popped by [`expand_zip`], also when the archive is refused halfway.
@@ -187,7 +216,7 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
         let bytes = match zip.read_index(entry.index, limit) {
             Ok(bytes) => bytes,
             // Archives inside this one used up what it may unpack to.
-            Err(zipfile::Error::TooLarge { .. }) if context.budget < MAX_SOURCE_BYTES => return Err(too_large()),
+            Err(zipfile::Error::TooLarge { .. }) if context.budget < MAX_SOURCE_BYTES => return Err(Failure::Refused(too_large())),
             Err(e) => {
                 // A read that fails halfway has still been unpacked that far.
                 context.budget -= entry.size.min(limit);
@@ -205,7 +234,7 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
             Err(PrepareError::Unreadable(reason)) => Some(format!(" ({reason})")),
             _ => None,
         });
-        return Err(format!("nothing to import among its {} files{}", entries.len(), reason.unwrap_or_default()));
+        return Err(Failure::Refused(format!("nothing to import among its {} files{}", entries.len(), reason.unwrap_or_default())));
     }
     out.extend(tree.shadowed.iter().map(|e| skip(&folder.join(&e.name), "another entry in the archive has the same name")));
     if nameless > 0 {
@@ -218,7 +247,7 @@ fn read_zip<R: Read + Seek>(rel: &Path, reader: R, len: u64, context: &mut Conte
 
 /// The note of a `.gz` at `rel`: the one file it holds, named as the archive without
 /// its `.gz`.
-pub fn expand_gz<R: Read>(rel: &Path, reader: R, context: &mut Context) -> Vec<Entry> {
+pub fn expand_gz<R: Read + Seek>(rel: &Path, mut reader: R, len: u64, context: &mut Context) -> Vec<Entry> {
     let inner = rel.with_extension("");
     if !is_archive(&inner) && formats::never_text(&inner) {
         // A `.tar.gz` is counted as `.tar` without being unpacked.
@@ -227,9 +256,10 @@ pub fn expand_gz<R: Read>(rel: &Path, reader: R, context: &mut Context) -> Vec<E
     let limit = MAX_SOURCE_BYTES.min(context.budget);
     let mut bytes = Vec::new();
     // Multi: a gzip file may be several streams one after the other (`cat a.gz b.gz`).
-    if let Err(e) = flate2::read::MultiGzDecoder::new(reader).take(limit + 1).read_to_end(&mut bytes) {
+    if let Err(e) = flate2::read::MultiGzDecoder::new(&mut reader).take(limit + 1).read_to_end(&mut bytes) {
         context.budget -= (bytes.len() as u64).min(limit);
-        return vec![skip(rel, format!("damaged or not a gzip file ({e})"))];
+        let failure = Failure::Damaged(format!("damaged or not a gzip file ({e})"));
+        return vec![failed_archive(rel, &mut reader, len, context, failure)];
     }
     if bytes.len() as u64 > limit {
         context.budget -= limit;
@@ -260,7 +290,7 @@ fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context
         // The text of the book counts towards what the archive may unpack to, also
         // when the book is refused after unpacking.
         let mut unpacked = 0;
-        let entries = expand_palm(rel, &context.archives, &bytes, modified, context.rules, &mut unpacked);
+        let entries = expand_palm(rel, &context.archives, &bytes, len, modified, context.rules, &mut unpacked);
         context.budget = context.budget.saturating_sub(unpacked);
         return entries;
     }
@@ -273,7 +303,7 @@ fn expand_bytes(rel: &Path, bytes: Vec<u8>, modified: i64, context: &mut Context
     let outer = std::mem::replace(&mut context.modified, modified);
     context.depth += level;
     let entries = match kind.as_str() {
-        "gz" => expand_gz(rel, Cursor::new(bytes), context),
+        "gz" => expand_gz(rel, Cursor::new(bytes), len, context),
         _ => expand_zip(rel, Cursor::new(bytes), len, context),
     };
     context.depth -= level;
@@ -447,7 +477,8 @@ mod tests {
         // An `.epub` that is some other zip is not unpacked as an archive.
         let other = zip_of(&[("a.txt", b"alpha")]);
         assert_eq!(listed(&zip("a.epub", &other)), ["a.epub: !damaged or not an EPUB book (no container file)"]);
-        assert!(listed(&zip("a.epub", b"MOBI, not a zip"))[0].starts_with("a.epub: !damaged or not a zip file"));
+        assert!(listed(&zip("a.epub", b"MOBI\0, not a zip"))[0].starts_with("a.epub: !damaged or not a zip file"));
+        assert_eq!(listed(&zip("a.epub", b"Text, not a zip")), ["a.epub: a in "], "imported as raw text");
     }
 
     #[test]
@@ -641,7 +672,7 @@ mod tests {
     }
 
     fn expand(rel: &str, bytes: &[u8]) -> Vec<String> {
-        listed(&expand_gz(Path::new(rel), bytes, &mut Context::new(&[], 0)))
+        listed(&expand_gz(Path::new(rel), Cursor::new(bytes), bytes.len() as u64, &mut Context::new(&[], 0)))
     }
 
     #[test]
@@ -652,9 +683,9 @@ mod tests {
         assert_eq!(expand("backup.tar.gz", b"not looked at"), ["backup.tar: !format not supported yet"]);
         // Two streams one after the other are one file (`cat a.gz b.gz`).
         let two = [gz(b"First part.\n"), gz(b"Second part.")].concat();
-        let entries = expand_gz(Path::new("two.txt.gz"), &two[..], &mut Context::new(&[], 0));
+        let entries = expand_gz(Path::new("two.txt.gz"), Cursor::new(&two), two.len() as u64, &mut Context::new(&[], 0));
         assert!(entries[0].result.as_ref().unwrap().body.contains("Second part."));
-        assert!(expand("not.gz", b"plain text")[0].starts_with("not.gz: !damaged or not a gzip file"));
+        assert!(expand("not.gz", b"\x1f\x8b\x08\0 binary")[0].starts_with("not.gz: !damaged or not a gzip file"));
     }
 
     #[test]
@@ -667,7 +698,8 @@ mod tests {
         let mut context = Context::new(&[], 0);
         context.budget = 1000;
         let small = gz(&[b'a'; 2000]);
-        assert_eq!(listed(&expand_gz(Path::new("a.txt.gz"), &small[..], &mut context)), ["a.txt.gz: !unpacks to more than 256 MB"]);
+        let entries = expand_gz(Path::new("a.txt.gz"), Cursor::new(&small), small.len() as u64, &mut context);
+        assert_eq!(listed(&entries), ["a.txt.gz: !unpacks to more than 256 MB"]);
         assert_eq!(context.budget, 0);
     }
 
@@ -697,5 +729,104 @@ mod tests {
             bad[at] ^= 0x5A;
             let _ = zip("bad.zip", &bad);
         }
+    }
+
+    const TEXT: &[u8] = b"Shopping list\n\nmilk, bread\n";
+
+    /// The note's route and warnings, or why there is none.
+    fn raw(entries: &[Entry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| match &e.result {
+                Ok(p) => {
+                    let route = p.body.lines().find(|l| l.starts_with(super::super::IMPORTED_AS_KEY)).unwrap_or_default();
+                    format!("{route} | {}", p.warnings.join(" | "))
+                }
+                Err(e) => format!("!{e}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_text_file_with_an_archive_name_imports_as_raw_text() {
+        let entries = zip("old/notes.zip", TEXT);
+        assert_eq!(listed(&entries), ["old/notes.zip: notes in old"]);
+        let note = raw(&entries).remove(0);
+        assert!(note.starts_with("imported_as: raw-text | imported as raw text: reading the .zip file failed: damaged or not a zip file ("), "{note}");
+        assert!(entries[0].result.as_ref().unwrap().body.contains("milk, bread"));
+
+        let book = zip("notes.epub", TEXT);
+        assert_eq!(listed(&book), ["notes.epub: notes in "]);
+        assert!(raw(&book)[0].contains("reading the .epub file failed: damaged or not a zip file"), "{:?}", raw(&book));
+
+        let gz = expand_gz(Path::new("notes.gz"), Cursor::new(TEXT), TEXT.len() as u64, &mut Context::new(&[], 0));
+        assert_eq!(listed(&gz), ["notes.gz: notes in "]);
+        assert!(raw(&gz)[0].contains("reading the .gz file failed: damaged or not a gzip file"), "{:?}", raw(&gz));
+
+        for name in ["notes.mobi", "notes.azw3"] {
+            let kindle = expand_palm(Path::new(name), &[], TEXT, TEXT.len() as u64, 0, &[], &mut 0);
+            assert_eq!(listed(&kindle), [format!("{name}: notes in ")]);
+            assert!(raw(&kindle)[0].contains("failed: damaged or not a readable e-book (it does not start as a Kindle book does)"));
+        }
+        // Only the start of the file at hand: not known to be text.
+        let kindle = expand_palm(Path::new("notes.mobi"), &[], TEXT, 1 << 20, 0, &[], &mut 0);
+        assert_eq!(raw(&kindle), ["!damaged or not a readable e-book (it does not start as a Kindle book does)"]);
+        // Not a book's name: counted, as before.
+        let pdb = expand_palm(Path::new("notes.pdb"), &[], TEXT, TEXT.len() as u64, 0, &[], &mut 0);
+        assert_eq!(listed(&pdb), ["notes.pdb: !format not supported yet"]);
+    }
+
+    #[test]
+    fn a_text_file_with_an_archive_name_inside_an_archive_imports_as_raw_text() {
+        let outer = zip_of(&[("notes.zip", TEXT), ("notes.gz", TEXT), ("a.txt", b"alpha")]);
+        let entries = zip("outer.zip", &outer);
+        assert_eq!(listed(&entries), ["outer/a.txt: a in outer", "outer/notes.gz: notes in outer", "outer/notes.zip: notes in outer"]);
+        assert!(raw(&entries)[2].contains("raw-text | imported as raw text: reading the .zip file failed"), "{:?}", raw(&entries));
+        let origin = &entries[2].result.as_ref().unwrap().body;
+        assert!(origin.contains("outer.zip") && origin.contains("notes.zip"), "{origin}");
+    }
+
+    #[test]
+    fn a_windows_1252_text_file_with_an_archive_name_imports_with_both_warnings() {
+        let note = raw(&zip("caf\u{e9}.zip", b"Caf\xe9 au lait\n")).remove(0);
+        assert!(note.contains("reading the .zip file failed") && note.contains("not valid UTF-8; read as Windows-1252"), "{note}");
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_throughout_keeps_the_reader_s_reason() {
+        // A real zip cut short: deflated data and no directory.
+        let real = zip_of(&[("a.txt", &b"alpha beta gamma ".repeat(200))]);
+        let cut = &real[..real.len() / 2];
+        assert!(raw(&zip("cut.zip", cut))[0].starts_with("!damaged or not a zip file"), "{:?}", raw(&zip("cut.zip", cut)));
+        // Text for the first 8 KB, binary after.
+        let mut late = vec![b'a'; formats::SNIFF_BYTES + 1000];
+        late.extend([1u8; 400]);
+        assert!(raw(&zip("late.zip", &late))[0].starts_with("!damaged or not a zip file"));
+        // Text, but more than a note holds: not read whole.
+        let big = vec![b'a'; MAX_TEXT_BYTES as usize + 1];
+        assert!(raw(&zip("big.zip", &big))[0].starts_with("!damaged or not a zip file"));
+        // Empty, or nothing but white space.
+        assert!(raw(&zip("empty.zip", b""))[0].starts_with("!damaged or not a zip file"));
+        assert!(raw(&zip("blank.zip", b" \n\t\n"))[0].starts_with("!damaged or not a zip file"));
+    }
+
+    #[test]
+    fn archives_refused_on_purpose_are_not_tried_as_text() {
+        let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/import/archive/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let refused = |rel: &str, bytes: &[u8]| {
+            let mut context = Context::new(&[], 0);
+            matches!(read_zip(Path::new(rel), Cursor::new(bytes), bytes.len() as u64, &mut context), Err(Failure::Refused(_)))
+        };
+        for name in ["locked.zip", "bomb.zip", "traversal.zip", "pictures.zip"] {
+            assert!(refused(name, &fixture(name)), "{name}");
+        }
+        let many: Vec<(String, &[u8])> = (0..=MAX_ENTRIES).map(|i| (format!("{i}.txt"), &b"x"[..])).collect();
+        let many: Vec<(&str, &[u8])> = many.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+        assert!(refused("many.zip", &zip_of(&many)));
+        let deep = "a/".repeat(MAX_FOLDER_DEPTH) + "x.txt";
+        assert!(refused("deep.zip", &zip_of(&[(deep.as_str(), b"x")])));
+        // What could not be parsed is the one failure that is tried as text.
+        let mut context = Context::new(&[], 0);
+        assert!(matches!(read_zip(Path::new("a.zip"), Cursor::new(TEXT), TEXT.len() as u64, &mut context), Err(Failure::Damaged(_))));
     }
 }

@@ -30,6 +30,16 @@ impl From<ZipError> for Error {
     }
 }
 
+impl From<Error> for super::document::Failure {
+    /// Only [`Error::Damaged`] says the file may not be a zip at all.
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Damaged(_) => Self::Damaged(e.to_string()),
+            e => Self::Refused(e.to_string()),
+        }
+    }
+}
+
 /// What the directory of a zip says about one entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
