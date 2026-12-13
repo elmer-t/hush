@@ -365,7 +365,9 @@ impl Vault {
     }
 
     /// Deletes trashed notes older than the retention period at `now` (Unix millis).
-    /// Run on unlock. Returns how many were deleted.
+    /// Run on unlock. Returns how many were deleted. Unlike the deletes the user asks
+    /// for, it leaves the freed pages in the file: unlock must not wait for them, so
+    /// `crate::free_space` gives them back in the background afterwards (#305).
     pub fn purge_trash_at(&mut self, now: i64) -> Result<usize> {
         let days = self.trash_days()?;
         if days == 0 {
@@ -377,8 +379,6 @@ impl Vault {
         let deleted = tx.execute("DELETE FROM notes WHERE deleted_at IS NOT NULL AND deleted_at <= ?1", [cutoff])?;
         tx.execute("DELETE FROM trash_folders WHERE deleted_at <= ?1", [cutoff])?;
         tx.commit()?;
-        // The delete is done; space not given back now is given back next time.
-        let _ = self.give_back_free_pages();
         Ok(deleted)
     }
 

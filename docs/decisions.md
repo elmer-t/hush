@@ -27,6 +27,7 @@ Outcome of the design grilling session (2026-10-22). Refines [project-brief.md](
 - ~~Delete is a hard delete with confirmation.~~ Replaced by a **trash** (2026-10-24, see Notes). `PRAGMA secure_delete=ON` stays for every real delete. Trade-off accepted: deleted text stays in the (encrypted) vault file until purged, so anyone who later gets the passphrase can read notes deleted within the retention window; that person can already read every live note, and the trash protects against accidental permanent loss.
 - No export in the MVP.
 - No note content in logs; devtools disabled in release builds.
+- **Free pages go back after unlock, not during it** (2026-12-13, #305): unlock's trash purge only deletes. Once a vault has been compacted (`auto_vacuum = INCREMENTAL`), a background job (`free_space.rs`, Activity: "Free space") starts 5 s after unlock and runs `PRAGMA incremental_vacuum(2000)` a step at a time through `with_vault_quiet`, pausing for an import or a compaction, then one `wal_checkpoint(TRUNCATE)` shrinks the file. A lock stops it between steps; the pages left go back after the next unlock. Before, every unlock returned every free page first (200 MB took 1.1 s in plain SQLite, more with encryption and a cold disk). Emptying the trash and deleting a note for good still return their pages at once.
 
 ## Notes
 - Identity: **`(folder, title)` is unique**, not the title alone. `folder` is the full path (e.g. `archive/2019/march`), indexed.

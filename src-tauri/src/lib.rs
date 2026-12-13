@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod discover;
 pub mod embed;
+pub mod free_space;
 pub mod graph;
 pub mod import;
 pub mod locale;

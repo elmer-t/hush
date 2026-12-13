@@ -542,7 +542,8 @@ export type ActivityJob =
   | "import"
   | "discover"
   | "migration"
-  | "retag";
+  | "retag"
+  | "freeSpace";
 export type ActivityState = "idle" | "waiting" | "running" | "paused" | "stopped" | "failed";
 export type JobStatus = {
   job: ActivityJob;
