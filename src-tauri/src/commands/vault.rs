@@ -183,8 +183,9 @@ fn lock_log_line(reason: &str, frontend: &FrontendLockTimings, timings: Option<L
 
 /// The first thing Lock does, before it saves anything: interrupts a running search
 /// (and cancels a waiting one) and cancels a running compaction, so the save and the
-/// lock that follow don't queue behind them (#306). Doesn't wait for the vault.
-#[tauri::command]
+/// lock that follow don't queue behind them (#306). Doesn't wait for the vault, but
+/// stays off the main thread like every command that touches the session.
+#[tauri::command(async)]
 pub fn stop_for_lock(session: State<'_, Session>) {
     session.stop_for_lock();
     session.cancel_compaction();
