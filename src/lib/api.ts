@@ -1,4 +1,5 @@
 // Typed wrappers around the Rust commands. The backend owns all vault access.
+import type { FrontendTimings } from "$lib/closing.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import type { FolderSize } from "$lib/folderTree";
 import type { NotePosition } from "$lib/notePositions";
@@ -298,6 +299,8 @@ export type Compacted = { beforeBytes: number; afterBytes: number; millis: numbe
 export type ApiError = { kind: string; message: string };
 
 export const LOCKED_EVENT = "vault-locked";
+/** Steps of a lock or close as they start, then the timings (#306); see closing.svelte.ts. */
+export const LOCKING_EVENT = "vault-locking";
 export const CLOSE_EVENT = "close-requested";
 
 export const api = {
@@ -305,14 +308,16 @@ export const api = {
   forgetRecentVault: (path: string) => invoke<void>("forget_recent_vault", { path }),
   createVault: (path: string, passphrase: string) => invoke<VaultInfo>("create_vault", { path, passphrase }),
   openVault: (path: string, passphrase: string) => invoke<VaultInfo>("open_vault", { path, passphrase }),
-  lockVault: () => invoke<void>("lock_vault"),
+  /** Interrupts a running search and a compaction, without waiting for the vault (#306). */
+  stopForLock: () => invoke<void>("stop_for_lock"),
+  lockVault: (frontend: FrontendTimings) => invoke<void>("lock_vault", { frontend }),
   vaultStatus: () => invoke<VaultInfo | null>("vault_status"),
   /** The open vault's icon, null when it has none. */
   vaultIcon: () => invoke<VaultIcon | null>("vault_icon"),
   /** Sets the open vault's icon; null removes it. */
   setVaultIcon: (icon: VaultIcon | null) => invoke<void>("set_vault_icon", { icon }),
   touch: () => invoke<void>("touch"),
-  exitApp: () => invoke<void>("exit_app"),
+  exitApp: (frontend: FrontendTimings) => invoke<void>("exit_app", { frontend }),
   autoLockMinutes: () => invoke<number>("auto_lock_minutes"),
   setAutoLockMinutes: (minutes: number) => invoke<void>("set_auto_lock_minutes", { minutes }),
   changePassphrase: (current: string, next: string) => invoke<void>("change_passphrase", { current, new: next }),

@@ -26,7 +26,8 @@ use crate::commands::embeddings::Indexer;
 use crate::commands::import::ImportJob;
 use crate::commands::models::Downloads;
 use crate::commands::window::{StartupWindow, KEPT_STATE};
-use crate::commands::{CLOSE_EVENT, LOCKED_EVENT};
+use crate::commands::CLOSE_EVENT;
+use crate::commands::vault::{ClosingTimings, FrontendLockTimings, report_lock_step, report_locked};
 use crate::config::Config;
 use crate::embed::models::ModelDirs;
 use crate::session::Session;
@@ -34,6 +35,8 @@ use crate::session::Session;
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long the frontend gets to save pending edits before the app exits anyway.
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// After that, how much longer a command already waiting for the vault (a save) gets.
+const CLOSE_SAVE_GRACE: Duration = Duration::from_secs(10);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -53,6 +56,7 @@ pub fn run() {
         .manage(ActivityPanel::default())
         .manage(Downloads::default())
         .manage(StartupWindow::default())
+        .manage(ClosingTimings::default())
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
             let config = Config::new(config_path.clone());
@@ -89,8 +93,11 @@ pub fn run() {
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(IDLE_CHECK_INTERVAL);
-                    if handle.state::<Session>().lock_if_idle() {
-                        let _ = handle.emit(LOCKED_EVENT, "idle");
+                    // Announced before it waits for the vault, so the notes are hidden
+                    // at once (#306).
+                    let timings = handle.state::<Session>().lock_if_idle(&mut report_lock_step(&handle, "idle"));
+                    if timings.is_some() {
+                        report_locked(&handle, "idle", &FrontendLockTimings::default(), timings);
                     }
                 }
             });
@@ -109,9 +116,19 @@ pub fn run() {
             }
             api.prevent_close();
             let _ = window.emit(CLOSE_EVENT, ());
+            // The save the frontend starts now must not queue behind a search (#306).
+            app.state::<Session>().stop_for_lock();
+            app.state::<Session>().cancel_compaction();
             let app = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(CLOSE_GRACE);
+                // A save still waiting for the vault would be lost to the lock on exit,
+                // which could take the vault first: let it finish, within reason.
+                let session = app.state::<Session>();
+                let until = std::time::Instant::now() + CLOSE_SAVE_GRACE;
+                while session.foreground_waiting() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 app.exit(0);
             });
         })
@@ -124,6 +141,7 @@ pub fn run() {
             commands::vault::forget_recent_vault,
             commands::vault::create_vault,
             commands::vault::open_vault,
+            commands::vault::stop_for_lock,
             commands::vault::lock_vault,
             commands::vault::vault_status,
             commands::vault::vault_icon,
@@ -252,7 +270,10 @@ pub fn run() {
                 // Quitting doesn't wait minutes for a compaction: stopped, it leaves the
                 // vault as it was.
                 session.cancel_compaction();
-                session.lock();
+                let frontend = app.state::<ClosingTimings>().take();
+                let timings = session.lock_with(&mut report_lock_step(app, "close"));
+                // The window may no longer paint; the closing screen is up already.
+                report_locked(app, "close", &frontend, timings);
             }
         });
 }

@@ -170,6 +170,12 @@ impl Vault {
         self.conn.get_interrupt_handle()
     }
 
+    /// Runs a query returning one integer, for tests outside `db` (a slow search).
+    #[cfg(test)]
+    pub(crate) fn query_i64(&self, sql: &str) -> Result<i64> {
+        Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
+    }
+
     /// Checks `passphrase` against the vault file on a separate, read-only connection.
     pub fn verify_passphrase(&self, passphrase: &str) -> Result<()> {
         let path = self.conn.path().ok_or(Error::VaultNotFound)?;

@@ -58,6 +58,7 @@
   import ResizeHandle from "$lib/ResizeHandle.svelte";
   import { isReadingKey, leavesReadingOnEscape, ReadingMode } from "$lib/readingMode.svelte";
   import Settings from "$lib/Settings.svelte";
+  import { closing } from "$lib/closing.svelte";
   import { notePositions } from "$lib/notePositions";
   import Sidebar from "$lib/Sidebar.svelte";
   import Trash from "$lib/Trash.svelte";
@@ -277,10 +278,10 @@
     });
     void restoreGraphScope();
     // The backend holds the window open briefly so pending edits can be saved.
-    const unlisten = listen(CLOSE_EVENT, async () => {
-      await editor?.flush();
-      await api.exitApp();
-    });
+    // The notes are hidden before the save starts (#306).
+    const unlisten = listen(CLOSE_EVENT, () =>
+      closing.close({ flush: async () => editor?.flush(), exit: (frontend) => api.exitApp(frontend) }),
+    );
     const ticker = setInterval(() => (now = Date.now()), COUNTDOWN_TICK_MS);
     watchModel();
     model.open = () => void openModelSettings();
@@ -540,9 +541,13 @@
     // Lock reloads the page today, which clears it too; this keeps it so if that changes.
     nav = emptyHistory();
     gone = new Set();
-    await editor?.flush();
-    await flushGraphSettings();
-    await api.lockVault();
+    // Hides the notes at once, then saves and locks, saying what it waits for (#306).
+    await closing.lock({
+      stop: () => api.stopForLock(),
+      flush: async () => editor?.flush(),
+      flushGraph: flushGraphSettings,
+      lock: (frontend) => api.lockVault(frontend),
+    });
   }
 
   /** Makes `note` the open note; `stay` keeps the graph view instead of showing the editor. */
@@ -855,8 +860,12 @@
   onwheel={activity}
 />
 
+<!-- Hidden, not unmounted, while locking or closing (#306): the editor still has the text to save. -->
 <div
   class="workspace"
+  class:closing={closing.hidden}
+  inert={closing.hidden}
+  aria-hidden={closing.hidden}
   class:no-left={!showLeft}
   class:no-right={!showRight}
   class:no-details={!details}
@@ -1098,12 +1107,16 @@
   {/if}
 </div>
 
-{#if linkMenu}
+{#if linkMenu && !closing.hidden}
   <ContextMenu {...linkMenu} onclose={() => (linkMenu = null)} />
 {/if}
 
 
 <style>
+  .workspace.closing {
+    visibility: hidden;
+  }
+
   /* --left, --right and --activity are set from the script (stored sizes, hidden columns). */
   .workspace {
     display: grid;
