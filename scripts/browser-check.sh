@@ -17,10 +17,25 @@ check="scripts/check-$name.cjs"
 [ -f "$check" ] || { echo "no $check; checks: $(ls scripts/check-*.cjs | sed 's|scripts/check-||; s|\.cjs||' | tr '\n' ' ')" >&2; exit 2; }
 
 url="${HUSH_DEV_URL:-http://127.0.0.1:1420}"
+log="${TMPDIR:-/tmp}/hush-dev.log"
+# The commit the server this script started was started on, and its process. A server
+# left running across a branch switch kept serving modules of the old checkout: checks
+# failed twice for code that was fine (#306/#307 retro). Restart it when HEAD moved.
+state="${TMPDIR:-/tmp}/hush-dev.state"
+head="$(git rev-parse HEAD 2>/dev/null)"
+if [ -z "${HUSH_DEV_URL:-}" ] && [ -f "$state" ] && curl -sf -o /dev/null "$url"; then
+  read -r started_head pid <"$state"
+  if [ "$started_head" != "$head" ]; then
+    echo "== the dev server was started on ${started_head:0:7}, HEAD is ${head:0:7}: restarting it"
+    kill "$pid" 2>/dev/null
+    pkill -f "vite dev --port 1420" 2>/dev/null
+    for _ in $(seq 20); do curl -sf -o /dev/null "$url" || break; sleep 0.5; done
+  fi
+fi
 if ! curl -sf -o /dev/null "$url"; then
-  log="${TMPDIR:-/tmp}/hush-dev.log"
   echo "== no dev server at $url: starting one (log: $log)"
   nohup npx vite dev --port 1420 >"$log" 2>&1 &
+  echo "$head $!" >"$state"
   for _ in $(seq 60); do
     curl -sf -o /dev/null "$url" && break
     sleep 1
