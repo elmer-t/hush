@@ -770,19 +770,13 @@ mod tests {
 
     /// The query plan of a search without text, as `search_page` runs it.
     fn browse_plan(vault: &Vault, q: &SearchQuery) -> String {
-        let sql = browse_sql(q, &filters(q).0, false);
-        let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        // Unbound parameters are NULL, which doesn't change the plan.
-        let mut rows = stmt.raw_query();
-        let mut out = Vec::new();
-        while let Some(r) = rows.next().unwrap() {
-            out.push(r.get::<_, String>(3).unwrap());
-        }
-        out.join("\n")
+        plan_of(vault, &browse_sql(q, &filters(q).0, false))
     }
 
+    /// The query plan of `sql`, one line per step.
     fn plan_of(vault: &Vault, sql: &str) -> String {
         let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        // Unbound parameters are NULL, which doesn't change the plan.
         let mut rows = stmt.raw_query();
         let mut out = Vec::new();
         while let Some(r) = rows.next().unwrap() {
