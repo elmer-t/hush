@@ -115,39 +115,11 @@ fn unlock(app: &AppHandle, session: &Session, config: &Config, vault: Vault, pat
     training::start(app, generation);
     training::start_retag(app, generation);
     activity::start(app, generation);
-    start_free_space(app, generation);
+    crate::free_space::start(app, generation);
     // A config write failure must not keep the user out of an unlocked vault.
     let _ = config.update(|c| c.remember(&path));
     Ok(VaultInfo::new(path, icon))
 }
-
-/// Returns the vault's free pages to the disk in the background (#305); unlock only
-/// deletes. It stops by itself when the vault locks.
-fn start_free_space(app: &AppHandle, generation: u64) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let session = app.state::<Session>();
-        // After the first note and the workspace's first reads, which the disk serves first.
-        if !crate::embed::job::sleep_while_open(&session, generation, FREE_SPACE_DELAY) {
-            return;
-        }
-        let result = crate::free_space::run(&session, generation, crate::free_space::STEP_PAGES, FREE_SPACE_POLL, || {});
-        match result {
-            Ok(_) | Err(session::SessionError::Locked) => {}
-            // Not fatal: the pages stay free inside the file and go back next unlock.
-            Err(e) => {
-                eprintln!("hush: returning free space failed: {e}");
-                session.activity().reporter(generation).fail(Job::FreeSpace, e.to_string());
-            }
-        }
-    });
-}
-
-/// How long after unlock the free-space job starts.
-const FREE_SPACE_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// How often the free-space job checks whether an import or compaction has ended.
-const FREE_SPACE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[tauri::command(async)]
 pub fn lock_vault(app: AppHandle, session: State<'_, Session>) {

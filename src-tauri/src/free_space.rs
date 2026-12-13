@@ -6,6 +6,8 @@
 
 use std::time::{Duration, Instant};
 
+use tauri::{AppHandle, Manager};
+
 use crate::activity::{Job, count, duration_text};
 use crate::db::byte_text;
 use crate::embed::job::sleep_while_open;
@@ -13,6 +15,34 @@ use crate::session::{Session, SessionError};
 
 /// Pages returned per step: 8 MB at the 4 kB page size, a short hold of the vault.
 pub const STEP_PAGES: u32 = 2_000;
+
+/// Returns the vault's free pages to the disk in the background (#305); unlock only
+/// deletes. It stops by itself when the vault locks.
+pub fn start(app: &AppHandle, generation: u64) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let session = app.state::<Session>();
+        // After the first note and the workspace's first reads, which the disk serves first.
+        if !sleep_while_open(&session, generation, FREE_SPACE_DELAY) {
+            return;
+        }
+        let result = run(&session, generation, STEP_PAGES, FREE_SPACE_POLL, || {});
+        match result {
+            Ok(_) | Err(SessionError::Locked) => {}
+            // Not fatal: the pages stay free inside the file and go back next unlock.
+            Err(e) => {
+                eprintln!("hush: returning free space failed: {e}");
+                session.activity().reporter(generation).fail(Job::FreeSpace, e.to_string());
+            }
+        }
+    });
+}
+
+/// How long after unlock the free-space job starts.
+const FREE_SPACE_DELAY: Duration = Duration::from_secs(5);
+
+/// How often the free-space job checks whether an import or compaction has ended.
+const FREE_SPACE_POLL: Duration = Duration::from_secs(1);
 
 /// What a finished run gave back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
