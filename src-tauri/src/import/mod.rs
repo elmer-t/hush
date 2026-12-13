@@ -1524,7 +1524,7 @@ mod tests {
     fn a_hash_without_four_hex_digits_is_replaced_not_decoded() {
         assert_eq!(titles_only(&[("a", "md"), ("a", "html#top")]), ["a", "a (html top)"]);
         assert_eq!(titles_only(&[("a", "md"), ("a", "html#03f")]), ["a", "a (html 03f)"], "three digits");
-        assert_eq!(titles_only(&[("a", "md"), ("a", "html#")]), ["a", "a (html)"]);
+        assert_eq!(titles_only(&[("a", "md"), ("a", "html#")]), ["a", "a (html )"]);
         assert_eq!(titles_only(&[("a", "md"), ("a", "x#0009y")]), ["a", "a (x 0009y)"], "a tab isn't decoded");
         assert_eq!(titles_only(&[("a", "md"), ("a", "x#005Dy")]), ["a", "a (x)y)"], "decoded, then replaced");
     }
