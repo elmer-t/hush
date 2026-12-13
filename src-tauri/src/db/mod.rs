@@ -49,6 +49,7 @@ pub use links::{Backlink, OutgoingLink, Resolution, SNIPPET_CHARS};
 pub use lock::lock_path;
 pub use metadata::{MetadataEdit, MetadataEditReport, TitledNote};
 pub use notes::{FolderSize, NewNote, Note, NoteSummary, ReadStatus};
+#[cfg(test)]
 pub(crate) use notes::validate_title;
 pub use positions::{NOTE_POSITIONS_SETTING, NotePosition, RESTORE_POSITION_SETTING};
 pub use reasons::{MAX_VIA, Reasons};

@@ -80,3 +80,11 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Local builds for trying the app: full optimisation without fat LTO's minutes-long link.
+# Shipping builds keep using [profile.release]. Run with `npm run build:local`.
+[profile.release-local]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true
