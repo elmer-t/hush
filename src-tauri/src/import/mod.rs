@@ -806,6 +806,15 @@ fn says_nothing(stem: &str) -> bool {
 
 /// Replaces characters titles can't hold (they would break links or paths).
 fn sanitize_title(title: &str, warnings: &mut Vec<String>) -> String {
+    let clean = replace_title_chars(title);
+    if clean != title {
+        warnings.push(format!("title changed to '{clean}': titles can't contain [ ] # | / \\"));
+    }
+    clean
+}
+
+/// The character replacement of [`sanitize_title`], without its warning.
+fn replace_title_chars(title: &str) -> String {
     let clean: String = title
         .chars()
         .map(|c| match c {
@@ -818,11 +827,37 @@ fn sanitize_title(title: &str, warnings: &mut Vec<String>) -> String {
         })
         .collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clean = if clean.is_empty() { "Untitled".to_string() } else { clean };
-    if clean != title {
-        warnings.push(format!("title changed to '{clean}': titles can't contain [ ] # | / \\"));
+    if clean.is_empty() { "Untitled".to_string() } else { clean }
+}
+
+/// Decodes `#` followed by four hex digits into that character, as some site
+/// downloaders save a URL's `?`: `html#003Fs=2` becomes `html?s=2`. A `#` that isn't
+/// followed by four hex digits, or that would decode to a control character, is kept.
+fn decode_hash_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('#') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let decoded = after
+            .get(..4)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .and_then(char::from_u32)
+            .filter(|c| !c.is_control());
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &after[4..];
+            }
+            None => {
+                out.push('#');
+                rest = after;
+            }
+        }
     }
-    clean
+    out.push_str(rest);
+    out
 }
 
 /// The import target suggested for a source folder: the folder's own name, so
@@ -1235,7 +1270,13 @@ fn give_unique_title(p: &mut Prepared, planned: &mut HashSet<(String, String)>) 
     if planned.insert((folder.clone(), p.title.to_lowercase())) {
         return;
     }
-    let base = if p.extension.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.extension) };
+    // The extension is the file's own (`html#003fs=2&d=1`), so it can hold characters
+    // a title can't.
+    let base = if p.extension.is_empty() {
+        p.title.clone()
+    } else {
+        replace_title_chars(&format!("{} ({})", p.title, decode_hash_escapes(&p.extension)))
+    };
     let mut title = base.clone();
     let mut n = 2;
     while !planned.insert((folder.clone(), title.to_lowercase())) {
@@ -1510,6 +1551,72 @@ mod tests {
         assert!(listed.iter().any(|f| f.folder == "d00001"));
         assert!(!listed.iter().any(|f| f.folder == "d02499"));
         assert!(listed.windows(2).all(|w| w[0].folder < w[1].folder));
+    }
+
+    /// The titles `give_unique_title` gives files in one folder, in order, each with
+    /// whether it got the "renamed" warning. Every title must pass `validate_title`.
+    fn unique_titles(files: &[(&str, &str)]) -> Vec<(String, bool)> {
+        let mut planned = HashSet::new();
+        files
+            .iter()
+            .map(|(title, extension)| {
+                let mut p = prepared("x", title);
+                p.extension = (*extension).into();
+                give_unique_title(&mut p, &mut planned);
+                assert!(crate::db::validate_title(&p.title).is_ok(), "{:?} fails validate_title", p.title);
+                let renamed = p.warnings.iter().any(|w| w.starts_with(&format!("renamed to '{}'", p.title)));
+                (p.title, renamed)
+            })
+            .collect()
+    }
+
+    fn titles_only(files: &[(&str, &str)]) -> Vec<String> {
+        unique_titles(files).into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn a_clashing_query_string_name_gets_its_question_mark_back() {
+        // `index.html#003Fs=2&d=1` next to `index.html`; extensions come lowercased.
+        let titles = unique_titles(&[("index", "html"), ("index", "html#003fs=2&d=1")]);
+        assert_eq!(titles, [("index".to_string(), false), ("index (html?s=2&d=1)".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_clashing_name_with_brackets_in_its_extension_gets_a_valid_title() {
+        let titles = titles_only(&[("notes", "txt"), ("notes", "t[1]")]);
+        assert_eq!(titles, ["notes", "notes (t(1))"]);
+    }
+
+    #[test]
+    fn a_hash_without_four_hex_digits_is_replaced_not_decoded() {
+        assert_eq!(titles_only(&[("a", "md"), ("a", "html#top")]), ["a", "a (html top)"]);
+        assert_eq!(titles_only(&[("a", "md"), ("a", "html#03f")]), ["a", "a (html 03f)"], "three digits");
+        assert_eq!(titles_only(&[("a", "md"), ("a", "html#")]), ["a", "a (html )"]);
+        assert_eq!(titles_only(&[("a", "md"), ("a", "x#0009y")]), ["a", "a (x 0009y)"], "a tab isn't decoded");
+        assert_eq!(titles_only(&[("a", "md"), ("a", "x#005Dy")]), ["a", "a (x)y)"], "decoded, then replaced");
+    }
+
+    #[test]
+    fn a_hash_before_a_multibyte_character_does_not_panic() {
+        assert_eq!(titles_only(&[("a", "md"), ("a", "x#ééé")]), ["a", "a (x ééé)"]);
+        assert_eq!(titles_only(&[("a", "md"), ("a", "#00")]), ["a", "a ( 00)"]);
+    }
+
+    #[test]
+    fn three_or_more_clashing_files_get_numbered_valid_titles() {
+        let titles = titles_only(&[
+            ("index", "html"),
+            ("index", "html#003fs=2"),
+            ("index", "html#003fs=2"),
+            ("index", "html#003fs=2"),
+            ("notes", "t[1]"),
+            ("notes", "t[1]"),
+            ("notes", "t]1["),
+        ]);
+        assert_eq!(
+            titles,
+            ["index", "index (html?s=2)", "index (html?s=2) 2", "index (html?s=2) 3", "notes", "notes (t(1))", "notes (t)1()"]
+        );
     }
 
     #[test]

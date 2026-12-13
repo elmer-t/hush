@@ -593,7 +593,7 @@ pub(super) fn set_note_tags(conn: &Connection, id: i64, tags: &[String]) -> Resu
 }
 
 /// Titles can't contain characters that would break `[[wikilinks]]` or folder paths.
-fn validate_title(title: &str) -> Result<&str> {
+pub(crate) fn validate_title(title: &str) -> Result<&str> {
     let title = title.trim();
     if title.is_empty() {
         return Err(Error::InvalidTitle("title is empty".into()));

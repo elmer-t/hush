@@ -578,3 +578,37 @@ fn alias_bomb_frontmatter_imports_with_a_warning() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_saved_page_with_a_query_string_name_imports_next_to_its_sibling() {
+    // Site downloaders save `index.html?s=2&d=1` as `index.html#003Fs=2&d=1`.
+    let source = tempfile::tempdir().unwrap();
+    let folder = source.path().join("site");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("index.html"), "<html><body><p>First page</p></body></html>").unwrap();
+    fs::write(folder.join("index.html#003Fs=2&d=1"), "<html><body><p>Second page</p></body></html>").unwrap();
+    fs::write(folder.join("notes.txt"), "plain notes").unwrap();
+    fs::write(folder.join("notes.t[1]"), "more notes").unwrap();
+    let (_dir, session) = unlocked();
+
+    let dry = run(&session, source.path(), true);
+    let real = run(&session, source.path(), false);
+    assert!(real.skipped.is_empty(), "{}", render(&real));
+    assert_eq!(real.imported, 4);
+    assert_eq!(dry.imported, real.imported);
+    assert_eq!(dry.warnings, real.warnings, "the preview gives the same titles");
+    let warning = |path: &str| real.warnings.iter().find(|w| w.path == path).map(|w| w.message.clone()).unwrap_or_default();
+    assert_eq!(
+        warning("site/index.html#003Fs=2&d=1"),
+        "renamed to 'index (html?s=2&d=1)': another file in this folder has the same name"
+    );
+    session
+        .with_vault(|v| {
+            let site = titles(v, SearchQuery { folder: Some("site".into()), ..Default::default() });
+            // Which of the two notes files is renamed depends on file order.
+            assert!(site == ["index", "index (html?s=2&d=1)", "notes", "notes (t(1))"]
+                || site == ["index", "index (html?s=2&d=1)", "notes", "notes (txt)"], "{site:?}");
+            Ok(())
+        })
+        .unwrap();
+}
