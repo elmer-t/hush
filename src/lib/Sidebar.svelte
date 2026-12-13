@@ -860,7 +860,9 @@
       />
     </div>
   {:else}
-    {#if view === "recent"}
+    {#if view === "recent" && !foldersLoaded}
+      <p class="loading muted" role="status">Loading the folders…</p>
+    {:else if view === "recent"}
       <div class="folders" class:unscoped={searching && queryFolder === null && selectedFolder !== null}>
         <FolderTree
           folders={allFolders}

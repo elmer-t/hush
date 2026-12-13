@@ -48,7 +48,7 @@
     passphrase: "Checking the passphrase…",
     schema: "Checking the vault…",
     trash: "Emptying old trash…",
-    start: "Starting…",
+    starting: "Starting…",
   };
   const busyText = $derived(
     showStep && upgrade ? "Upgrading…" : showStep && openStep ? STEP_TEXT[openStep] : "Unlocking…",

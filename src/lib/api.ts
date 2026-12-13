@@ -4,11 +4,10 @@ import { startup, type ShownTimings } from "$lib/startup";
 import type { FolderSize } from "$lib/folderTree";
 import type { NotePosition } from "$lib/notePositions";
 
-/** A vault's icon: IDs from `$lib/vaultIcons`. Stored in the vault only, so it exists only while unlocked. */
-
 /** Every command goes through the startup gate (#307): see `$lib/startup`. */
 const invoke = <T>(cmd: string, args?: InvokeArgs): Promise<T> => startup.run(cmd, () => tauriInvoke<T>(cmd, args));
 
+/** A vault's icon: IDs from `$lib/vaultIcons`. Stored in the vault only, so it exists only while unlocked. */
 export type VaultIcon = { icon: string; color: string };
 export type VaultInfo = { path: string; name: string; icon: VaultIcon | null };
 export type RecentVault = { path: string; name: string; exists: boolean };
@@ -305,7 +304,7 @@ export type ApiError = { kind: string; message: string };
 export const LOCKED_EVENT = "vault-locked";
 /** A step of opening the vault as it starts (#307). */
 export const VAULT_OPENING_EVENT = "vault-opening";
-export type OpenStep = "passphrase" | "schema" | "trash" | "start";
+export type OpenStep = "passphrase" | "schema" | "trash" | "starting";
 export const CLOSE_EVENT = "close-requested";
 
 export const api = {

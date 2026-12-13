@@ -23,7 +23,8 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// Below this much progress history there is no rate (or ETA) yet.
 const RATE_MIN_SPAN: Duration = Duration::from_secs(5);
 
-/// The background jobs, in the order the panel lists them.
+/// The background jobs, in the order the panel lists them, and the unlock itself
+/// ([`Job::Open`]), whose last run shows how long opening the vault took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Job {

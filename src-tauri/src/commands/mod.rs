@@ -16,6 +16,7 @@ pub mod links;
 pub mod locale;
 pub mod models;
 pub mod notes;
+pub mod opening;
 pub mod review;
 pub mod search;
 pub mod tags;
@@ -317,6 +318,7 @@ mod tests {
         ("links", include_str!("links.rs")),
         ("models", include_str!("models.rs")),
         ("notes", include_str!("notes.rs")),
+        ("opening", include_str!("opening.rs")),
         ("review", include_str!("review.rs")),
         ("search", include_str!("search.rs")),
         ("tags", include_str!("tags.rs")),

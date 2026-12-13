@@ -128,7 +128,7 @@ pub enum OpenStep {
     /// Deleting trashed notes past the trash period.
     Trash,
     /// Starting the background jobs.
-    Start,
+    Starting,
 }
 
 pub struct Vault {
