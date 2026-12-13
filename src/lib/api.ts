@@ -1,9 +1,14 @@
 // Typed wrappers around the Rust commands. The backend owns all vault access.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { startup, type ShownTimings } from "$lib/startup";
 import type { FolderSize } from "$lib/folderTree";
 import type { NotePosition } from "$lib/notePositions";
 
 /** A vault's icon: IDs from `$lib/vaultIcons`. Stored in the vault only, so it exists only while unlocked. */
+
+/** Every command goes through the startup gate (#307): see `$lib/startup`. */
+const invoke = <T>(cmd: string, args?: InvokeArgs): Promise<T> => startup.run(cmd, () => tauriInvoke<T>(cmd, args));
+
 export type VaultIcon = { icon: string; color: string };
 export type VaultInfo = { path: string; name: string; icon: VaultIcon | null };
 export type RecentVault = { path: string; name: string; exists: boolean };
@@ -298,6 +303,9 @@ export type Compacted = { beforeBytes: number; afterBytes: number; millis: numbe
 export type ApiError = { kind: string; message: string };
 
 export const LOCKED_EVENT = "vault-locked";
+/** A step of opening the vault as it starts (#307). */
+export const VAULT_OPENING_EVENT = "vault-opening";
+export type OpenStep = "passphrase" | "schema" | "trash" | "start";
 export const CLOSE_EVENT = "close-requested";
 
 export const api = {
@@ -306,6 +314,8 @@ export const api = {
   createVault: (path: string, passphrase: string) => invoke<VaultInfo>("create_vault", { path, passphrase }),
   openVault: (path: string, passphrase: string) => invoke<VaultInfo>("open_vault", { path, passphrase }),
   lockVault: () => invoke<void>("lock_vault"),
+  /** The first note is shown (or there was none): records how long opening took (#307). */
+  vaultShown: (timings: ShownTimings) => invoke<void>("vault_shown", { timings }),
   vaultStatus: () => invoke<VaultInfo | null>("vault_status"),
   /** The open vault's icon, null when it has none. */
   vaultIcon: () => invoke<VaultIcon | null>("vault_icon"),
@@ -540,7 +550,8 @@ export type ActivityJob =
   | "import"
   | "discover"
   | "migration"
-  | "retag";
+  | "retag"
+  | "open";
 export type ActivityState = "idle" | "waiting" | "running" | "paused" | "stopped" | "failed";
 export type JobStatus = {
   job: ActivityJob;

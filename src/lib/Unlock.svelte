@@ -6,8 +6,10 @@
     api,
     errorMessage,
     isApiError,
+    VAULT_OPENING_EVENT,
     VAULT_UPGRADE_EVENT,
     type LockReason,
+    type OpenStep,
     type RecentVault,
     type VaultInfo,
     type VaultUpgrade,
@@ -15,6 +17,7 @@
   import Icon from "$lib/Icon.svelte";
   import PassphraseStrength from "$lib/PassphraseStrength.svelte";
   import { weakPassphraseQuestion } from "$lib/passphrase";
+  import { opening } from "$lib/startup";
   // The 256 px Tauri app icon, so the unlock screen always matches the installed icon.
   import appIcon from "../../src-tauri/icons/128x128@2x.png";
 
@@ -37,6 +40,19 @@
   // A schema upgrade running while the vault opens, shown after a second.
   let upgrade = $state<VaultUpgrade | null>(null);
   let showUpgrade = $state(false);
+  // The step of opening the vault that is running (#307), shown after half a second so a
+  // fast unlock doesn't flash text.
+  let openStep = $state<OpenStep | null>(null);
+  let showStep = $state(false);
+  const STEP_TEXT: Record<OpenStep, string> = {
+    passphrase: "Checking the passphrase…",
+    schema: "Checking the vault…",
+    trash: "Emptying old trash…",
+    start: "Starting…",
+  };
+  const busyText = $derived(
+    showStep && upgrade ? "Upgrading…" : showStep && openStep ? STEP_TEXT[openStep] : "Unlocking…",
+  );
   let error = $state<{ kind: string; message: string } | null>(null);
   let passphraseInput = $state<HTMLInputElement>();
 
@@ -118,14 +134,21 @@
     error = null;
     upgrade = null;
     showUpgrade = false;
+    openStep = null;
+    showStep = false;
+    opening.clickedAt = performance.now();
+    opening.openedAt = null;
     const shown = setTimeout(() => (showUpgrade = true), 1000);
+    const stepShown = setTimeout(() => (showStep = true), 500);
     const unlisten = listen<VaultUpgrade>(VAULT_UPGRADE_EVENT, (e) => (upgrade = e.payload));
+    const unlistenStep = listen<OpenStep>(VAULT_OPENING_EVENT, (e) => (openStep = e.payload));
     try {
       const vault =
         target.mode === "create"
           ? await api.createVault(withExtension(target.path.trim()), passphrase)
           : await api.openVault(target.path, passphrase);
       passphrase = confirm = weakAsked = "";
+      opening.openedAt = performance.now();
       onunlock(vault);
     } catch (err) {
       error = { kind: isApiError(err) ? err.kind : "", message: errorMessage(err) };
@@ -135,7 +158,9 @@
       passphraseInput?.focus();
     } finally {
       clearTimeout(shown);
+      clearTimeout(stepShown);
       void unlisten.then((stop) => stop());
+      void unlistenStep.then((stop) => stop());
       upgrade = null;
     }
   }
@@ -272,7 +297,7 @@
         {@render passphraseField("passphrase", "Passphrase")}
         {@render problem()}
         <button type="submit" class="primary submit" disabled={busy || !passphrase}>
-          {busy ? "Unlocking…" : "Unlock"}
+          {busy ? busyText : "Unlock"}
         </button>
         {#if busy && showUpgrade && upgrade && upgrade.total > 0}
           <p class="muted upgrade" role="status">

@@ -116,6 +116,21 @@ pub enum Error {
     Sql(#[from] rusqlite::Error),
 }
 
+/// The steps of opening a vault, from Unlock until the workspace starts (#307). The
+/// vault reports the first two; the caller the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenStep {
+    /// Deriving the key (PBKDF2) and the first read that checks it.
+    Passphrase,
+    /// Checking the schema, upgrading it if needed (reported further as [`Upgrade`]).
+    Schema,
+    /// Deleting trashed notes past the trash period.
+    Trash,
+    /// Starting the background jobs.
+    Start,
+}
+
 pub struct Vault {
     conn: Connection,
     /// Held as long as the vault is open, so no other process opens it too. Released
@@ -145,12 +160,24 @@ impl Vault {
     /// [`Vault::open`], reporting the progress of a schema upgrade that rebuilds
     /// derived data (it can take minutes on a very large vault).
     pub fn open_with_progress(path: &Path, passphrase: &str, progress: &mut dyn FnMut(Upgrade)) -> Result<Self> {
+        Self::open_with_steps(path, passphrase, &mut |_| {}, progress)
+    }
+
+    /// [`Vault::open_with_progress`], reporting each [`OpenStep`] as it starts (#307).
+    pub fn open_with_steps(
+        path: &Path,
+        passphrase: &str,
+        step: &mut dyn FnMut(OpenStep),
+        progress: &mut dyn FnMut(Upgrade),
+    ) -> Result<Self> {
         if !path.is_file() {
             return Err(Error::VaultNotFound);
         }
         // Before the key is derived, so a vault open elsewhere fails fast.
         let lock = lock::VaultLock::acquire(path)?;
+        step(OpenStep::Passphrase);
         let conn = connect(path, passphrase, OpenFlags::empty())?;
+        step(OpenStep::Schema);
         Self::init(conn, lock, progress)
     }
 
@@ -328,6 +355,22 @@ mod tests {
         let vault = Vault::open(&path, "test passphrase").unwrap();
         let on: String = vault.conn.query_row("PRAGMA cipher_memory_security", [], |r| r.get(0)).unwrap();
         assert_eq!(on, "0");
+    }
+
+    /// Opening reports the passphrase check, then the schema check (#307); a wrong
+    /// passphrase stops after the first.
+    #[test]
+    fn opening_reports_its_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.hush");
+        Vault::create(&path, "test passphrase").unwrap().close().unwrap();
+        let mut steps = Vec::new();
+        let vault = Vault::open_with_steps(&path, "test passphrase", &mut |s| steps.push(s), &mut |_| {}).unwrap();
+        assert_eq!(steps, [OpenStep::Passphrase, OpenStep::Schema]);
+        vault.close().unwrap();
+        let mut steps = Vec::new();
+        assert!(Vault::open_with_steps(&path, "wrong passphrase", &mut |s| steps.push(s), &mut |_| {}).is_err());
+        assert_eq!(steps, [OpenStep::Passphrase]);
     }
 
     /// The page cache is raised from SQLite's 2 MB (#268), for a new vault and a

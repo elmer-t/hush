@@ -27,6 +27,7 @@
     discover: "Discover tags",
     migration: "Migrations",
     retag: "Tag rules",
+    open: "Unlock",
   };
   const STATE_NAMES: Record<ActivityState, string> = {
     idle: "idle",
