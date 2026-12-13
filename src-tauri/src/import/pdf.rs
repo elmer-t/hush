@@ -13,7 +13,7 @@ use pdf_oxide::PdfDocument;
 
 use super::MAX_TEXT_BYTES;
 use super::clean::is_paragraph_line;
-use super::document::{Document, parse_document_date};
+use super::document::{Document, Failure, parse_document_date};
 
 /// Pages read from one file. The rest is left out, with a warning.
 const MAX_PAGES: usize = 2_000;
@@ -34,8 +34,8 @@ const JOIN_MIN_SHARE: f64 = 0.75;
 const MAX_OBJECT_NESTING: usize = 256;
 
 /// Converts a PDF. The reader wants to own the bytes.
-pub fn convert(bytes: Vec<u8>) -> Result<Document, String> {
-    let damaged = |why: &str| format!("damaged or not a readable PDF ({})", short(why));
+pub fn convert(bytes: Vec<u8>) -> Result<Document, Failure> {
+    let damaged = |why: &str| Failure::Damaged(format!("damaged or not a readable PDF ({})", short(why)));
     if nesting(&bytes) > MAX_OBJECT_NESTING {
         return Err(damaged("objects nested too deeply"));
     }
@@ -48,8 +48,8 @@ pub fn convert(bytes: Vec<u8>) -> Result<Document, String> {
         // empty user password; one that needs a password to open does not.
         match pdf.authenticate(b"") {
             Ok(true) => {}
-            Ok(false) => return Err("password-protected".into()),
-            Err(_) => return Err("encrypted in a way that cannot be read".into()),
+            Ok(false) => return Err(Failure::Refused("password-protected".into())),
+            Err(_) => return Err(Failure::Refused("encrypted in a way that cannot be read".into())),
         }
     }
     let page_count = pdf.page_count().map_err(|e| damaged(&e.to_string()))?;
@@ -78,13 +78,13 @@ pub fn convert(bytes: Vec<u8>) -> Result<Document, String> {
         return Err(if page_count == 0 {
             damaged("no pages")
         } else if out_of_time {
-            format!("took too long to read (no text in the first {tried} of {page_count} pages)")
+            Failure::Refused(format!("took too long to read (no text in the first {tried} of {page_count} pages)"))
         } else if failed == tried {
             damaged("no page could be read")
         } else {
             // Also a PDF of empty pages or drawings, and one whose page contents are
             // damaged: the reader gives no text for those either, without an error.
-            "no text, scanned pages".into()
+            Failure::Refused("no text, scanned pages".into())
         });
     }
     let mut warnings = Vec::new();
@@ -301,7 +301,7 @@ mod tests {
         pdf.extend(std::iter::repeat_n(b'[', 100_000));
         pdf.extend(std::iter::repeat_n(b']', 100_000));
         pdf.extend(b" >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-        assert_eq!(convert(pdf).unwrap_err(), "damaged or not a readable PDF (objects nested too deeply)");
+        assert_eq!(convert(pdf).unwrap_err(), Failure::Damaged("damaged or not a readable PDF (objects nested too deeply)".into()));
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn garbage_is_an_error() {
-        assert!(convert(Vec::new()).unwrap_err().starts_with("damaged or not a readable PDF"));
+        assert!(matches!(convert(Vec::new()).unwrap_err(), Failure::Damaged(r) if r.starts_with("damaged or not a readable PDF")));
         assert!(convert(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj".to_vec()).is_err());
     }
 }
