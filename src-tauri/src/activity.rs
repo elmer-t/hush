@@ -42,10 +42,12 @@ pub enum Job {
     Migration,
     /// Re-deriving tags after the tag rules changed (`retag`).
     Retag,
+    /// Returning free pages to the disk after unlock (`free_space`).
+    FreeSpace,
 }
 
 impl Job {
-    pub const ALL: [Job; 8] = [
+    pub const ALL: [Job; 9] = [
         Job::Embedding,
         Job::Related,
         Job::Training,
@@ -54,6 +56,7 @@ impl Job {
         Job::Discover,
         Job::Migration,
         Job::Retag,
+        Job::FreeSpace,
     ];
 
     fn index(self) -> usize {

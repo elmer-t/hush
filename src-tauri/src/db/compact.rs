@@ -169,6 +169,38 @@ impl Vault {
         Ok(Compacted { before_bytes, after_bytes: self.file_bytes(), millis: started.elapsed().as_millis() as u64 })
     }
 
+    /// Free pages that [`Vault::give_back_free_pages_step`] would return: 0 before the
+    /// first compaction, when free pages are kept for reuse instead.
+    pub fn free_pages_to_give_back(&self) -> Result<u64> {
+        if !self.incremental()? {
+            return Ok(0);
+        }
+        self.pragma_u64("freelist_count")
+    }
+
+    /// Returns at most `pages` free pages to the disk (`PRAGMA incremental_vacuum(N)`),
+    /// so the vault is held for a short while only. Returns how many are left. The file
+    /// shrinks once [`Vault::truncate_wal`] copies the shorter vault over it.
+    pub fn give_back_free_pages_step(&self, pages: u32) -> Result<u64> {
+        if self.free_pages_to_give_back()? == 0 {
+            return Ok(0);
+        }
+        // 0 would mean every page.
+        run_pragma(&self.conn, &format!("PRAGMA incremental_vacuum({})", pages.max(1)))?;
+        self.pragma_u64("freelist_count")
+    }
+
+    /// The vault's page size in bytes.
+    pub fn page_size(&self) -> Result<u64> {
+        self.pragma_u64("page_size")
+    }
+
+    /// Copies the `-wal` file into the vault file and empties it.
+    pub fn truncate_wal(&self) -> Result<()> {
+        run_pragma(&self.conn, "PRAGMA wal_checkpoint(TRUNCATE)")?;
+        Ok(())
+    }
+
     /// Gives the free pages back to the disk, without a full rewrite, once the vault
     /// was compacted (`auto_vacuum = INCREMENTAL`); a no-op before that. Run after
     /// notes are deleted for good.
@@ -378,7 +410,14 @@ mod tests {
         }
         run_pragma(&v.conn, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
         let grown = file_size(&path);
+        // The purge on unlock only deletes (#305): the free pages go back afterwards, a
+        // step at a time, in the background.
         assert_eq!(v.purge_trash_at(i64::MAX).unwrap(), 30);
+        let free = v.free_pages_to_give_back().unwrap();
+        assert!(free > 20, "{free}");
+        assert_eq!(v.give_back_free_pages_step(10).unwrap(), free - 10);
+        while v.give_back_free_pages_step(10).unwrap() > 0 {}
+        v.truncate_wal().unwrap();
         assert!(file_size(&path) < grown, "purge: {grown} -> {}", file_size(&path));
 
         // And for one note deleted forever.
@@ -398,6 +437,9 @@ mod tests {
         let (_dir, _path, mut v, ids) = filled(30);
         delete_most(&mut v, &ids);
         assert_eq!(pragma(&v, "auto_vacuum"), 0);
+        assert!(pragma(&v, "freelist_count") > 0);
+        assert_eq!(v.free_pages_to_give_back().unwrap(), 0, "kept for reuse, not given back");
+        assert_eq!(v.give_back_free_pages_step(100).unwrap(), 0);
         assert!(pragma(&v, "freelist_count") > 0);
     }
 
