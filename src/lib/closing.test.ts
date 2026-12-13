@@ -42,22 +42,15 @@ describe("locking", () => {
     expect(c.hidden).toBe(true);
   });
 
-  it("hides the notes when auto-lock announces itself, and shows them again if it backs off", () => {
+  it("hides the notes when auto-lock announces itself, and names its steps", () => {
     const c = new Closing();
     c.progress({ reason: "idle", step: "start", timings: null });
     expect(c.hidden).toBe(true);
+    expect(c.title).toBe("Locking the vault");
     c.progress({ reason: "idle", step: "wait", timings: null });
     expect(c.text).toBe("Waiting for background work");
-    c.progress({ reason: "idle", step: "cancelled", timings: null });
-    expect(c.hidden).toBe(false);
-  });
-
-  it("a cancelled auto-lock doesn't undo a lock the user asked for", () => {
-    const c = new Closing();
-    void c.lock({ stop: () => new Promise(() => {}), flush: async () => {}, flushGraph: async () => {}, lock: async () => {} });
-    c.progress({ reason: "idle", step: "start", timings: null });
-    c.progress({ reason: "idle", step: "cancelled", timings: null });
-    expect(c.hidden).toBe(true);
+    c.progress({ reason: "idle", step: null, timings: { waitMs: 10, relatedMs: 0, closeMs: 5 } });
+    expect(c.summary()).toContain("waiting for background work");
   });
 });
 

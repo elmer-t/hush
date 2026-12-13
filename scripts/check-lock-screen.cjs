@@ -107,11 +107,7 @@ async function main() {
   await page.evaluate(() => window.__emit("vault-locking", { reason: "idle", step: "wait", timings: null }));
   s = await page.evaluate(state);
   check("auto-lock: a held vault shows 'Waiting for…'", s.screen?.includes("Waiting for background work"), JSON.stringify(s));
-  await page.evaluate(() => window.__emit("vault-locking", { reason: "idle", step: "cancelled", timings: null }));
-  s = await page.evaluate(state);
-  check("auto-lock: backing off shows the note again", s.workspaceVisible && !s.screen, JSON.stringify(s));
   // The lock goes through: the page reloads to the unlock screen with the timings.
-  await page.evaluate(() => window.__emit("vault-locking", { reason: "idle", step: "start", timings: null }));
   await page.evaluate(() => window.__emit("vault-locking", { reason: "idle", step: null, timings: { waitMs: 1500, relatedMs: 2, closeMs: 30 } }));
   await page.evaluate(() => { window.__TAURI_INTERNALS__.invoke = async (cmd) => (cmd === "vault_status" ? null : cmd.startsWith("plugin:") ? 0 : []); window.__emit("vault-locked", "idle"); });
   await page.waitForURL(/locked=idle/);

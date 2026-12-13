@@ -30,7 +30,7 @@ use crate::commands::CLOSE_EVENT;
 use crate::commands::vault::{ClosingTimings, FrontendLockTimings, report_lock_step, report_locked};
 use crate::config::Config;
 use crate::embed::models::ModelDirs;
-use crate::session::Session;
+use crate::session::{LockReason, Session};
 
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long the frontend gets to save pending edits before the app exits anyway.
@@ -95,9 +95,9 @@ pub fn run() {
                     std::thread::sleep(IDLE_CHECK_INTERVAL);
                     // Announced before it waits for the vault, so the notes are hidden
                     // at once (#306).
-                    let timings = handle.state::<Session>().lock_if_idle(&mut report_lock_step(&handle, "idle"));
+                    let timings = handle.state::<Session>().lock_if_idle(&mut report_lock_step(&handle, LockReason::Idle));
                     if timings.is_some() {
-                        report_locked(&handle, "idle", &FrontendLockTimings::default(), timings);
+                        report_locked(&handle, LockReason::Idle, &FrontendLockTimings::default(), timings);
                     }
                 }
             });
@@ -116,11 +116,10 @@ pub fn run() {
             }
             api.prevent_close();
             let _ = window.emit(CLOSE_EVENT, ());
-            // The save the frontend starts now must not queue behind a search (#306).
-            app.state::<Session>().stop_for_lock();
-            app.state::<Session>().cancel_compaction();
             let app = app.clone();
             std::thread::spawn(move || {
+                // The save the frontend starts now must not queue behind a search (#306).
+                app.state::<Session>().stop_for_lock();
                 std::thread::sleep(CLOSE_GRACE);
                 // A save still waiting for the vault would be lost to the lock on exit,
                 // which could take the vault first: let it finish, within reason.
@@ -267,13 +266,12 @@ pub fn run() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let session = app.state::<Session>();
-                // Quitting doesn't wait minutes for a compaction: stopped, it leaves the
-                // vault as it was.
-                session.cancel_compaction();
+                // Quitting doesn't wait minutes for a compaction or a search: `lock_with`
+                // stops both first, and a stopped compaction leaves the vault as it was.
                 let frontend = app.state::<ClosingTimings>().take();
-                let timings = session.lock_with(&mut report_lock_step(app, "close"));
+                let timings = session.lock_with(&mut report_lock_step(app, LockReason::Close));
                 // The window may no longer paint; the closing screen is up already.
-                report_locked(app, "close", &frontend, timings);
+                report_locked(app, LockReason::Close, &frontend, timings);
             }
         });
 }

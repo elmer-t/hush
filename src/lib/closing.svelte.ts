@@ -8,7 +8,7 @@
 export type LockReason = "manual" | "idle" | "close";
 
 /** A backend step of a lock (`session::LockStep`). */
-export type BackendLockStep = "start" | "stopSearch" | "wait" | "close" | "cancelled";
+export type BackendLockStep = "start" | "stopSearch" | "wait" | "close";
 
 /** How long the backend steps of a lock took (`session::LockTimings`). */
 export type LockTimings = { waitMs: number; relatedMs: number; closeMs: number };
@@ -54,8 +54,6 @@ export class Closing {
   step = $state<Step | null>(null);
   frontend: FrontendTimings = {};
   backend: LockTimings | null = null;
-  // Whether auto-lock started it, the only lock that can be taken back.
-  private byAutoLock = false;
 
   constructor(private now: () => number = () => performance.now()) {}
 
@@ -77,35 +75,19 @@ export class Closing {
     if (this.kind === null || kind === "close") this.kind = kind;
   }
 
-  /** The user asked to lock or close: nothing takes that back. */
-  private beginByUser(kind: "lock" | "close") {
-    this.byAutoLock = false;
-    this.begin(kind);
-  }
+
 
   /** A backend report (`LOCKING_EVENT`). */
   progress(p: LockProgress) {
     if (p.timings) this.backend = p.timings;
     if (p.step === null) return;
-    if (p.step === "cancelled") {
-      // Auto-lock announced itself, then found the vault in use: it stays open.
-      if (this.byAutoLock && p.reason === "idle") this.cancel();
-      return;
-    }
-    if (this.kind === null && p.reason === "idle") this.byAutoLock = true;
     this.begin(p.reason === "close" ? "close" : "lock");
     if (p.step !== "start") this.step = p.step;
   }
 
-  cancel() {
-    this.kind = null;
-    this.step = null;
-    this.byAutoLock = false;
-  }
-
   /** Lock: hides the notes at once, then stops a search, saves, and locks. */
   async lock(calls: LockCalls) {
-    this.beginByUser("lock");
+    this.begin("lock");
     this.step = "stopSearch";
     await calls.stop();
     await this.run("save", "saveMs", calls.flush);
@@ -116,7 +98,7 @@ export class Closing {
 
   /** Closing the window: hides the notes at once, saves, then quits (the backend locks on exit). */
   async close(calls: CloseCalls) {
-    this.beginByUser("close");
+    this.begin("close");
     await this.run("save", "saveMs", calls.flush);
     this.step = "close";
     await calls.exit(this.frontend);
