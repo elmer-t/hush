@@ -1,0 +1,10 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: word
+imported_from: poi-simple.doc
+imported_as: word
+---
+This is a simple file created with Word 97-SR2.

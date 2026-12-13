@@ -1,0 +1,10 @@
+---
+source: tests/import_documents.rs
+expression: p.body
+---
+---
+topic: word
+imported_from: poi-Word6.doc
+imported_as: word-6-95
+---
+# The quick brown fox jumps over the lazy dog

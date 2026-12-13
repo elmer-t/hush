@@ -57,6 +57,75 @@ pub struct Session {
     foreground_waiting: AtomicUsize,
     /// What the background jobs are doing, for the Activity panel. Cleared on lock.
     activity: crate::activity::Activity,
+    /// When the open vault was last used and its auto-lock period; `None` while locked.
+    /// Kept apart from the vault so auto-lock can tell the vault is idle without waiting
+    /// for it, and announce the lock before it waits (#306). Never held while waiting
+    /// for `open`.
+    clock: Mutex<Option<Clock>>,
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    activity: Activity,
+    auto_lock: Duration,
+}
+
+/// A step of locking the vault, reported as it starts (#306) so the frontend can say
+/// what the lock waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LockStep {
+    /// Auto-lock found the vault idle and is about to lock it.
+    Start,
+    /// A search was running; it is being interrupted.
+    StopSearch,
+    /// Waiting for whoever holds the vault (a background page, a save).
+    Wait,
+    /// Closing the vault (checkpoint, wiping the key).
+    Close,
+}
+
+/// Why the vault locks: the Lock button or Ctrl+L, auto-lock, or the app closing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LockReason {
+    Manual,
+    Idle,
+    Close,
+}
+
+impl LockReason {
+    /// As the frontend and the log name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            LockReason::Manual => "manual",
+            LockReason::Idle => "idle",
+            LockReason::Close => "close",
+        }
+    }
+}
+
+/// How long each backend step of a lock took, for the log (#306). No note content.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockTimings {
+    /// Waiting for the vault mutex.
+    pub wait_ms: u64,
+    /// Dropping (and zeroing) the related-notes index.
+    pub related_ms: u64,
+    /// `Vault::close`.
+    pub close_ms: u64,
+}
+
+impl LockTimings {
+    /// All backend steps together.
+    pub fn total_ms(&self) -> u64 {
+        self.wait_ms + self.related_ms + self.close_ms
+    }
+}
+
+fn millis(since: Instant) -> u64 {
+    since.elapsed().as_millis() as u64
 }
 
 /// Held while an import writes notes; see [`Session::begin_import`].
@@ -72,8 +141,6 @@ struct Unlocked {
     vault: Vault,
     path: PathBuf,
     generation: u64,
-    auto_lock: Duration,
-    activity: Activity,
 }
 
 /// Last activity on both clocks: `Instant` may stop while the machine sleeps, and the
@@ -107,13 +174,8 @@ impl Session {
         };
         let mut guard = self.guard();
         let generation = self.unlocks.fetch_add(1, Ordering::SeqCst) + 1;
-        let previous = guard.replace(Unlocked {
-            vault,
-            path,
-            generation,
-            auto_lock: minutes_to_duration(minutes),
-            activity: Activity::now(),
-        });
+        let previous = guard.replace(Unlocked { vault, path, generation });
+        *self.clock() = Some(Clock { activity: Activity::now(), auto_lock: minutes_to_duration(minutes) });
         self.current.store(generation, Ordering::SeqCst);
         drop(guard);
         self.drop_related_index();
@@ -126,41 +188,109 @@ impl Session {
 
     /// Closes the open vault. Returns whether one was open.
     pub fn lock(&self) -> bool {
-        let Some(unlocked) = self.take() else { return false };
+        self.lock_with(&mut |_| {}).is_some()
+    }
+
+    /// Closes the open vault, reporting each step to `step` as it starts. A running
+    /// search is interrupted and a running compaction cancelled first, so the lock
+    /// doesn't wait for them (#306). Returns the timings, `None` if no vault was open
+    /// (then nothing is reported).
+    pub fn lock_with(&self, step: &mut dyn FnMut(LockStep)) -> Option<LockTimings> {
+        if self.generation() == 0 {
+            return None;
+        }
+        if self.stop_for_lock() {
+            step(LockStep::StopSearch);
+        }
+        let (mut guard, wait_ms) = self.wait_for_lock(step);
+        let unlocked = guard.take()?;
+        Some(self.close(guard, unlocked, wait_ms, step))
+    }
+
+    /// The first step of locking or closing, before anything queues for the vault behind
+    /// a search or a compaction: interrupts a running search (and cancels a waiting one)
+    /// and cancels a running compaction. Doesn't wait for the vault. Returns whether a
+    /// search was running.
+    pub fn stop_for_lock(&self) -> bool {
+        self.cancel_compaction();
+        self.stop_search()
+    }
+
+    /// Interrupts a running search and cancels a waiting one. Returns whether one ran.
+    fn stop_search(&self) -> bool {
+        let running = self.search_running();
+        self.begin_search();
+        running
+    }
+
+    /// Waits for the vault on behalf of a lock, reporting [`LockStep::Wait`] first.
+    /// Returns the guard and how long it waited.
+    fn wait_for_lock(&self, step: &mut dyn FnMut(LockStep)) -> (MutexGuard<'_, Option<Unlocked>>, u64) {
+        step(LockStep::Wait);
+        let waited = Instant::now();
+        let guard = self.guard();
+        (guard, millis(waited))
+    }
+
+    /// Locks the vault if it has been idle for its auto-lock period. Reports
+    /// [`LockStep::Start`] before it waits for the vault, so the frontend hides the notes
+    /// first. Once announced it goes through: activity while it waits (a key press on the
+    /// hidden window) doesn't bring the notes back. Never during a compaction, which
+    /// counts as activity, and it doesn't cancel one. Returns the timings if it locked.
+    pub fn lock_if_idle(&self, step: &mut dyn FnMut(LockStep)) -> Option<LockTimings> {
+        self.lock_if_idle_at(Activity::now(), step)
+    }
+
+    fn lock_if_idle_at(&self, now: Activity, step: &mut dyn FnMut(LockStep)) -> Option<LockTimings> {
+        if self.compacting() || !self.idle_at(now) {
+            return None;
+        }
+        step(LockStep::Start);
+        if self.stop_search() {
+            step(LockStep::StopSearch);
+        }
+        let (mut guard, wait_ms) = self.wait_for_lock(step);
+        // Locked meanwhile by Lock or a close, which reported their own steps.
+        let unlocked = guard.take()?;
+        Some(self.close(guard, unlocked, wait_ms, step))
+    }
+
+    /// Whether the open vault has been idle for its auto-lock period at `now`.
+    fn idle_at(&self, now: Activity) -> bool {
+        self.clock().is_some_and(|c| c.activity.idle_at(now) >= c.auto_lock)
+    }
+
+    /// The end of every lock: called with the vault taken out of `guard`.
+    fn close(
+        &self,
+        guard: MutexGuard<'_, Option<Unlocked>>,
+        unlocked: Unlocked,
+        wait_ms: u64,
+        step: &mut dyn FnMut(LockStep),
+    ) -> LockTimings {
+        self.current.store(0, Ordering::SeqCst);
+        *self.clock() = None;
+        drop(guard);
+        let started = Instant::now();
+        self.drop_related_index();
+        let related_ms = millis(started);
+        self.activity.clear(0);
+        step(LockStep::Close);
+        let started = Instant::now();
         // On failure the connection is dropped, which closes it all the same.
         let _ = unlocked.vault.close();
-        true
+        LockTimings { wait_ms, related_ms, close_ms: millis(started) }
     }
 
-    /// Locks the vault if it has been idle for its auto-lock period. Returns whether it locked.
-    pub fn lock_if_idle(&self) -> bool {
-        self.lock_if_idle_at(Activity::now())
+    fn clock(&self) -> MutexGuard<'_, Option<Clock>> {
+        self.clock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn lock_if_idle_at(&self, now: Activity) -> bool {
-        let mut guard = self.guard();
-        match guard.as_ref() {
-            Some(u) if u.activity.idle_at(now) >= u.auto_lock => {}
-            _ => return false,
+    /// Counts as activity now, postponing auto-lock.
+    fn mark_active(&self) {
+        if let Some(c) = self.clock().as_mut() {
+            c.activity = Activity::now();
         }
-        self.current.store(0, Ordering::SeqCst);
-        if let Some(unlocked) = guard.take() {
-            let _ = unlocked.vault.close();
-        }
-        drop(guard);
-        self.drop_related_index();
-        self.activity.clear(0);
-        true
-    }
-
-    fn take(&self) -> Option<Unlocked> {
-        let mut guard = self.guard();
-        self.current.store(0, Ordering::SeqCst);
-        let unlocked = guard.take();
-        drop(guard);
-        self.drop_related_index();
-        self.activity.clear(0);
-        unlocked
     }
 
     /// Called after `current` changed, so a job of the old unlock can't put its index
@@ -201,15 +331,10 @@ impl Session {
         self.current.load(Ordering::SeqCst)
     }
 
+    /// Reports user activity. Doesn't wait for the vault, which a compaction or a long
+    /// search can hold.
     pub fn touch(&self) {
-        // Compacting holds the vault for minutes and counts as activity when it ends;
-        // don't queue up behind it.
-        if self.compacting() {
-            return;
-        }
-        if let Some(u) = self.guard().as_mut() {
-            u.activity = Activity::now();
-        }
+        self.mark_active();
     }
 
     pub fn path(&self) -> Option<PathBuf> {
@@ -219,7 +344,7 @@ impl Session {
     pub fn with_vault<T>(&self, f: impl FnOnce(&mut Vault) -> db::Result<T>) -> Result<T, SessionError> {
         let mut guard = self.guard();
         let unlocked = guard.as_mut().ok_or(SessionError::Locked)?;
-        unlocked.activity = Activity::now();
+        self.mark_active();
         Ok(f(&mut unlocked.vault)?)
     }
 
@@ -333,11 +458,11 @@ impl Session {
         let _done = Done(&self.compacting);
         let mut guard = self.guard();
         let unlocked = guard.as_mut().ok_or(SessionError::Locked)?;
-        unlocked.activity = Activity::now();
+        self.mark_active();
         *self.running_compaction.lock().unwrap_or_else(|e| e.into_inner()) = Some(unlocked.vault.interrupt_handle());
         let result = f(&mut unlocked.vault);
         *self.running_compaction.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        unlocked.activity = Activity::now();
+        self.mark_active();
         Ok(result?)
     }
 
@@ -347,6 +472,11 @@ impl Session {
         if let Some(handle) = self.running_compaction.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             handle.interrupt();
         }
+    }
+
+    /// Whether a foreground caller (a command such as a save) is waiting for the vault.
+    pub fn foreground_waiting(&self) -> bool {
+        self.foreground_waiting.load(Ordering::SeqCst) > 0
     }
 
     /// Whether a search is running on the vault right now.
@@ -376,13 +506,12 @@ impl Session {
 
     /// How long the vault has been idle; `None` while locked.
     pub fn idle_for(&self) -> Option<Duration> {
-        self.guard().as_ref().map(|u| u.activity.idle_at(Activity::now()))
+        self.clock().map(|c| c.activity.idle_at(Activity::now()))
     }
 
     pub fn auto_lock_minutes(&self) -> Result<u32, SessionError> {
-        let guard = self.guard();
-        let unlocked = guard.as_ref().ok_or(SessionError::Locked)?;
-        Ok((unlocked.auto_lock.as_secs() / 60) as u32)
+        let clock = self.clock().ok_or(SessionError::Locked)?;
+        Ok((clock.auto_lock.as_secs() / 60) as u32)
     }
 
     pub fn set_auto_lock_minutes(&self, minutes: u32) -> Result<(), SessionError> {
@@ -392,8 +521,10 @@ impl Session {
         let mut guard = self.guard();
         let unlocked = guard.as_mut().ok_or(SessionError::Locked)?;
         unlocked.vault.set_setting(AUTO_LOCK_SETTING, &minutes.to_string())?;
-        unlocked.auto_lock = minutes_to_duration(minutes);
-        unlocked.activity = Activity::now();
+        if let Some(c) = self.clock().as_mut() {
+            c.auto_lock = minutes_to_duration(minutes);
+            c.activity = Activity::now();
+        }
         Ok(())
     }
 
@@ -454,9 +585,9 @@ mod tests {
     fn defaults_to_ten_minutes_and_locks_when_idle() {
         let (_dir, session) = unlocked();
         assert_eq!(session.auto_lock_minutes().unwrap(), DEFAULT_AUTO_LOCK_MINUTES);
-        assert!(!session.lock_if_idle_at(later(9)));
+        assert!(!session.lock_if_idle_at(later(9), &mut |_| {}).is_some());
         assert!(session.path().is_some());
-        assert!(session.lock_if_idle_at(later(10)));
+        assert!(session.lock_if_idle_at(later(10), &mut |_| {}).is_some());
         assert!(session.path().is_none());
         assert!(matches!(session.with_vault(|_| Ok(())), Err(SessionError::Locked)));
     }
@@ -468,10 +599,7 @@ mod tests {
         let (_dir, session) = unlocked();
         let session = std::sync::Arc::new(session);
         // Idle for an hour already: auto-lock would fire at once.
-        session.guard().as_mut().unwrap().activity = Activity {
-            instant: Instant::now().checked_sub(Duration::from_secs(3600)).unwrap_or_else(Instant::now),
-            wall: SystemTime::now() - Duration::from_secs(3600),
-        };
+        idle_for_an_hour(&session);
         let (started_tx, started) = std::sync::mpsc::channel();
         let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
         let compacting = {
@@ -489,18 +617,146 @@ mod tests {
         assert_eq!(session.pause_reason(), Some("compacting the vault"));
         session.touch();
         assert!(matches!(session.compact(|_| Ok(())), Err(SessionError::Compacting)));
-        let auto_lock = {
-            let session = session.clone();
-            std::thread::spawn(move || session.lock_if_idle())
-        };
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(!auto_lock.is_finished(), "auto-lock waits for the compaction");
+        // Auto-lock doesn't fire (or announce itself) during a compaction.
+        let mut steps = Vec::new();
+        assert!(session.lock_if_idle(&mut |s| steps.push(s)).is_none());
+        assert!(steps.is_empty(), "{steps:?}");
         finish.send(()).unwrap();
         assert_eq!(compacting.join().unwrap().unwrap(), 7);
-        assert!(!auto_lock.join().unwrap(), "compacting counted as activity");
+        assert!(session.lock_if_idle(&mut |_| {}).is_none(), "compacting counted as activity");
         assert!(session.path().is_some());
         assert!(!session.compacting());
         assert_eq!(session.pause_reason(), None);
+    }
+
+    fn idle_for_an_hour(session: &Session) {
+        session.clock().as_mut().unwrap().activity = Activity {
+            instant: Instant::now().checked_sub(Duration::from_secs(3600)).unwrap_or_else(Instant::now),
+            wall: SystemTime::now() - Duration::from_secs(3600),
+        };
+    }
+
+    /// Holds the vault on another thread until the returned sender is used (or dropped).
+    fn hold_vault(session: &std::sync::Arc<Session>) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let session = session.clone();
+        let holder = std::thread::spawn(move || {
+            let guard = session.open.lock().unwrap();
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            drop(guard);
+        });
+        held.recv().unwrap();
+        (release, holder)
+    }
+
+    /// A lock that waits for the vault reports the wait before it starts, and its
+    /// timings show it (#306).
+    #[test]
+    fn a_lock_reports_its_steps_and_how_long_it_waited() {
+        let (_dir, session) = unlocked();
+        let session = std::sync::Arc::new(session);
+        let (release, holder) = hold_vault(&session);
+        let (steps_tx, steps) = std::sync::mpsc::channel();
+        let locking = {
+            let session = session.clone();
+            std::thread::spawn(move || session.lock_with(&mut |s| steps_tx.send(s).unwrap()))
+        };
+        assert_eq!(steps.recv().unwrap(), LockStep::Wait, "reported while the vault is still held");
+        std::thread::sleep(Duration::from_millis(150));
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let timings = locking.join().unwrap().unwrap();
+        assert_eq!(steps.try_iter().collect::<Vec<_>>(), [LockStep::Close]);
+        assert!(timings.wait_ms >= 100, "{timings:?}");
+        assert!(session.path().is_none());
+        assert!(session.lock_with(&mut |_| {}).is_none(), "nothing left to lock");
+    }
+
+    /// Auto-lock announces itself before it waits for the vault, so the frontend can hide
+    /// the notes at once.
+    #[test]
+    fn auto_lock_announces_itself_before_waiting() {
+        let (_dir, session) = unlocked();
+        let session = std::sync::Arc::new(session);
+        idle_for_an_hour(&session);
+        let (release, holder) = hold_vault(&session);
+        let (steps_tx, steps) = std::sync::mpsc::channel();
+        let locking = {
+            let session = session.clone();
+            std::thread::spawn(move || session.lock_if_idle(&mut |s| steps_tx.send(s).unwrap()))
+        };
+        assert_eq!(steps.recv().unwrap(), LockStep::Start);
+        assert_eq!(steps.recv().unwrap(), LockStep::Wait);
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(locking.join().unwrap().is_some());
+        assert_eq!(steps.try_iter().collect::<Vec<_>>(), [LockStep::Close]);
+        assert!(session.path().is_none());
+    }
+
+    /// Once announced, auto-lock goes through even if the vault is used while it waits:
+    /// the notes are already hidden, and a key press must not bring them back.
+    #[test]
+    fn an_announced_auto_lock_goes_through() {
+        let (_dir, session) = unlocked();
+        let session = std::sync::Arc::new(session);
+        idle_for_an_hour(&session);
+        let (release, holder) = hold_vault(&session);
+        let (steps_tx, steps) = std::sync::mpsc::channel();
+        let locking = {
+            let session = session.clone();
+            std::thread::spawn(move || session.lock_if_idle(&mut |s| steps_tx.send(s).unwrap()))
+        };
+        assert_eq!(steps.recv().unwrap(), LockStep::Start);
+        assert_eq!(steps.recv().unwrap(), LockStep::Wait);
+        session.touch();
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(locking.join().unwrap().is_some());
+        assert!(session.path().is_none());
+    }
+
+    /// Locking a locked vault reports nothing: the frontend would hide a screen that
+    /// never reloads.
+    #[test]
+    fn locking_a_locked_vault_reports_nothing() {
+        let session = Session::default();
+        let mut steps = Vec::new();
+        assert!(session.lock_with(&mut |s| steps.push(s)).is_none());
+        assert!(steps.is_empty(), "{steps:?}");
+    }
+
+    /// A search running when the vault locks is interrupted: the lock doesn't wait for
+    /// it to finish (#306).
+    #[test]
+    fn locking_interrupts_a_running_search() {
+        let (_dir, session) = unlocked();
+        let session = std::sync::Arc::new(session);
+        let search = {
+            let session = session.clone();
+            std::thread::spawn(move || {
+                session.search(|v, _| {
+                    // Minutes of work unless interrupted.
+                    let n = v.query_i64(
+                        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000000) SELECT count(*) FROM c",
+                    )?;
+                    Ok(Some(n))
+                })
+            })
+        };
+        while !session.search_running() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let started = Instant::now();
+        let mut steps = Vec::new();
+        let timings = session.lock_with(&mut |s| steps.push(s)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(steps, [LockStep::StopSearch, LockStep::Wait, LockStep::Close]);
+        assert!(timings.wait_ms < 5_000, "{timings:?}");
+        assert!(matches!(search.join().unwrap(), Ok(None)), "the search was cancelled");
+        assert!(session.path().is_none());
     }
 
     #[test]
@@ -515,7 +771,7 @@ mod tests {
         let (_dir, session) = unlocked();
         let now = Activity::now();
         let asleep = Activity { instant: now.instant, wall: now.wall + Duration::from_secs(3600) };
-        assert!(session.lock_if_idle_at(asleep));
+        assert!(session.lock_if_idle_at(asleep, &mut |_| {}).is_some());
     }
 
     #[test]
@@ -531,7 +787,7 @@ mod tests {
 
         session.unlock(Vault::open(&path, PASS).unwrap(), path).unwrap();
         assert_eq!(session.auto_lock_minutes().unwrap(), 3);
-        assert!(session.lock_if_idle_at(later(3)));
+        assert!(session.lock_if_idle_at(later(3), &mut |_| {}).is_some());
     }
 
     #[test]

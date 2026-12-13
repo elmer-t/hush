@@ -45,10 +45,12 @@ pub enum Job {
     Retag,
     /// Opening the vault, from Unlock until the first note is shown (#307).
     Open,
+    /// Returning free pages to the disk after unlock (`free_space`).
+    FreeSpace,
 }
 
 impl Job {
-    pub const ALL: [Job; 9] = [
+    pub const ALL: [Job; 10] = [
         Job::Embedding,
         Job::Related,
         Job::Training,
@@ -58,6 +60,7 @@ impl Job {
         Job::Migration,
         Job::Retag,
         Job::Open,
+        Job::FreeSpace,
     ];
 
     fn index(self) -> usize {

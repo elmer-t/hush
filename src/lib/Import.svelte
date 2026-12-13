@@ -73,6 +73,7 @@
         sub: report.unsupported.map((u) => `${u.format} ${u.count.toLocaleString()}`).join(" · ") || "files",
         tone: "",
       },
+      { label: "Ignored", value: report.ignored, sub: "system and code files", tone: "" },
       { label: "Skipped", value: report.skippedCount, sub: "files", tone: "" },
       { label: "Folders", value: report.folderCount, sub: "in the vault", tone: "" },
       { label: "Warnings", value: report.warningCount, sub: "imported with notes", tone: "warn" },
@@ -387,7 +388,7 @@
             {@render messages(report.skipped.map((m) => ({ file: m.path, text: m.message })))}
             {@render more(report.skippedCount, report.skipped.length)}
           {:else}
-            <p class="muted">Hush can't read these formats yet (Word documents, PDFs, images, …). The files stay in the folder.</p>
+            <p class="muted">Hush can't read these formats yet (spreadsheets, images, presentations, …). The files stay in the folder.</p>
             <ul class="chips">
               {#each report.unsupported as u (u.format)}
                 <li class="chip outline">{u.format} {u.count.toLocaleString()}</li>

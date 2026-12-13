@@ -99,8 +99,11 @@ pub const RANK_LIMIT: usize = 10_000;
 /// The last typed word matches word starts once it has this many characters; a shorter
 /// one matches the whole word only. The full-text index has no prefix indexes (they were
 /// more than half of it), so a word start merges the lists of every word that starts
-/// with it: affordable from three letters, too many words for one or two.
-pub const PREFIX_MIN_CHARS: usize = 3;
+/// with it before the first match comes out, and nothing can interrupt that. Three
+/// letters were too few: `the` starts about a tenth of all words of English text, and
+/// one such merge took seconds on a vault of 14 GB of notes (a search ran it up to
+/// three times). The most common four-letter starts are about a tenth of that.
+pub const PREFIX_MIN_CHARS: usize = 4;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -416,47 +419,27 @@ impl Vault {
                 Snippet::Unsure => unsure.push(id),
             }
         }
-        if !unsure.is_empty() {
+        // For a word start FTS5 would merge the lists of all its words once more, which
+        // on a large vault takes far longer than the whole search: those few notes go
+        // without a snippet.
+        if !unsure.is_empty() && !matching.ends_with('*') {
             found.extend(self.fts_snippets(matching, &unsure)?);
         }
         Ok(found)
     }
 
     /// [`Vault::snippets`] by FTS5's `snippet()`, which folds every script as the index
-    /// does.
-    ///
-    /// A query that ends in a word start is read in one pass over its matches, not a
-    /// statement per note: there is no prefix index, so each statement merges the lists
-    /// of every word that starts with it again, which for a page of 200 notes took
-    /// seconds at 50,000 notes. Whole words keep a lookup per note, which reads one
-    /// list and seeks in it.
+    /// does, for a query of whole words: a lookup per note, which reads one list and
+    /// seeks in it.
     fn fts_snippets(&self, matching: &str, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
         const SNIPPET: &str = "snippet(notes_fts, 1, char(2), char(3), '…', 16)";
         let mut found = std::collections::HashMap::new();
-        let (Some(first), Some(last)) = (ids.iter().min(), ids.iter().max()) else { return Ok(found) };
-        let mut keep = |id: i64, text: Option<String>| {
+        let mut one =
+            self.conn.prepare_cached(&format!("SELECT {SNIPPET} FROM notes_fts WHERE notes_fts MATCH ?1 AND rowid = ?2"))?;
+        for &id in ids {
+            let text: Option<String> = one.query_row(params![matching, id], |r| r.get(0)).optional()?.flatten();
             if let Some(text) = text.and_then(|t| clean_snippet(&t)) {
                 found.insert(id, text);
-            }
-        };
-        if matching.ends_with('*') {
-            let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            // The index walks its matches between the first and the last id (it seeks by
-            // rowid); the `+` keeps SQLite from asking it for each id of the list in turn.
-            let sql = format!(
-                "SELECT rowid, {SNIPPET} FROM notes_fts
-                 WHERE notes_fts MATCH ?1 AND rowid >= ?2 AND rowid <= ?3 AND +rowid IN ({list})"
-            );
-            let mut stmt = self.conn.prepare(&sql)?;
-            let mut rows = stmt.query(params![matching, first, last])?;
-            while let Some(row) = rows.next()? {
-                keep(row.get(0)?, row.get(1)?);
-            }
-        } else {
-            let mut one =
-                self.conn.prepare_cached(&format!("SELECT {SNIPPET} FROM notes_fts WHERE notes_fts MATCH ?1 AND rowid = ?2"))?;
-            for &id in ids {
-                keep(id, one.query_row(params![matching, id], |r| r.get(0)).optional()?);
             }
         }
         Ok(found)
@@ -543,15 +526,13 @@ impl Vault {
         Ok(count as usize)
     }
 
+    /// The tags, topics, authors and attribute keys the filters offer. Reads only indexes:
+    /// see [`TOPICS_SQL`].
     pub fn facets(&self) -> Result<Facets> {
         Ok(Facets {
-            tags: self.strings(
-                "SELECT t.name FROM tags t
-                 WHERE EXISTS (SELECT 1 FROM note_tags nt WHERE nt.tag_id = t.id) ORDER BY t.name COLLATE NOCASE, t.name",
-                [],
-            )?,
-            topics: self.strings("SELECT DISTINCT topic FROM notes WHERE topic IS NOT NULL AND deleted_at IS NULL ORDER BY topic", [])?,
-            authors: self.strings("SELECT DISTINCT author FROM notes WHERE author IS NOT NULL AND deleted_at IS NULL ORDER BY author", [])?,
+            tags: self.strings(TAGS_SQL, [])?,
+            topics: self.strings(TOPICS_SQL, [])?,
+            authors: self.strings(AUTHORS_SQL, [])?,
             attribute_keys: self.strings("SELECT DISTINCT key FROM note_attributes ORDER BY key", [])?,
         })
     }
@@ -566,6 +547,18 @@ impl Vault {
         Ok(rows)
     }
 }
+
+/// The topic and author facets read the covering index `notes_list_folder`, which holds
+/// both columns and `deleted_at`. Left to itself SQLite picks `notes_topic` /
+/// `notes_author` and fetches each note's row to test `deleted_at`, which was added by
+/// `ALTER TABLE` and so sits after `body`: that reads the body of every note with a topic
+/// or author. Scanning the index and sorting its distinct values is far cheaper.
+const TOPICS_SQL: &str = "SELECT DISTINCT topic FROM notes INDEXED BY notes_list_folder
+     WHERE topic IS NOT NULL AND deleted_at IS NULL ORDER BY topic";
+const AUTHORS_SQL: &str = "SELECT DISTINCT author FROM notes INDEXED BY notes_list_folder
+     WHERE author IS NOT NULL AND deleted_at IS NULL ORDER BY author";
+const TAGS_SQL: &str = "SELECT t.name FROM tags t
+     WHERE EXISTS (SELECT 1 FROM note_tags nt WHERE nt.tag_id = t.id) ORDER BY t.name COLLATE NOCASE, t.name";
 
 /// The notes a filtered meaning search may return (see [`Vault::search_filter_ids`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -755,12 +748,16 @@ fn clean_snippet(snippet: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadFilter, SearchQuery, browse_sql, clean_snippet, filters, fts_query, phrase_query};
+    use super::{AUTHORS_SQL, ReadFilter, SearchQuery, TAGS_SQL, TOPICS_SQL, browse_sql, clean_snippet, filters, fts_query, phrase_query};
     use crate::db::Vault;
 
     /// The query plan of a search without text, as `search_page` runs it.
     fn browse_plan(vault: &Vault, q: &SearchQuery) -> String {
-        let sql = browse_sql(q, &filters(q).0, false);
+        plan_of(vault, &browse_sql(q, &filters(q).0, false))
+    }
+
+    /// The query plan of `sql`, one line per step.
+    fn plan_of(vault: &Vault, sql: &str) -> String {
         let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         // Unbound parameters are NULL, which doesn't change the plan.
         let mut rows = stmt.raw_query();
@@ -769,6 +766,35 @@ mod tests {
             out.push(r.get::<_, String>(3).unwrap());
         }
         out.join("\n")
+    }
+
+    /// The facet lists never read a row of `notes` (#304): the note's row holds its body.
+    #[test]
+    fn facets_read_only_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
+        for sql in [TOPICS_SQL, AUTHORS_SQL] {
+            let plan = plan_of(&vault, sql);
+            assert!(plan.contains("COVERING INDEX notes_list_folder"), "{plan}");
+            assert!(!plan.contains("SEARCH notes USING INDEX") && !plan.contains("PRIMARY KEY"), "{plan}");
+        }
+        let tags = plan_of(&vault, TAGS_SQL);
+        assert!(!tags.contains("notes ") && !tags.contains("notes\n"), "the tag list doesn't touch notes: {tags}");
+    }
+
+    /// Topics and authors are distinct, sorted, and leave out trashed notes.
+    #[test]
+    fn facets_list_live_topics_and_authors_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
+        vault.create_note("a", "One", "---\nauthor: Zed\ntopic: birds\n---\nx").unwrap();
+        vault.create_note("b", "Two", "---\nauthor: Ann\ntopic: birds\n---\nx").unwrap();
+        let gone = vault.create_note("a", "Three", "---\nauthor: Gone\ntopic: trash\n---\nx").unwrap();
+        vault.create_note("a", "Four", "no metadata").unwrap();
+        vault.trash_note(gone).unwrap();
+        let f = vault.facets().unwrap();
+        assert_eq!(f.authors, ["Ann", "Zed"]);
+        assert_eq!(f.topics, ["birds"]);
     }
 
     /// A text search in a folder holding a small part of the vault finds the folder's
@@ -929,22 +955,25 @@ mod tests {
     #[test]
     fn fts_query_quotes_words_and_prefixes_last() {
         assert_eq!(fts_query("  "), None);
-        assert_eq!(fts_query("foo bar").as_deref(), Some(r#""foo" "bar"*"#), "three letters start a word");
+        assert_eq!(fts_query("foo barn").as_deref(), Some(r#""foo" "barn"*"#), "four letters start a word");
+        assert_eq!(fts_query("foo bar").as_deref(), Some(r#""foo" "bar""#), "three letters are a whole word");
         assert_eq!(fts_query("foo ba").as_deref(), Some(r#""foo" "ba""#), "two letters are a whole word");
         assert_eq!(fts_query("foo b").as_deref(), Some(r#""foo" "b""#), "one letter is a whole word");
         assert_eq!(fts_query("é").as_deref(), Some(r#""é""#));
         assert_eq!(fts_query("éé").as_deref(), Some(r#""éé""#));
-        assert_eq!(fts_query("ééé").as_deref(), Some(r#""ééé"*"#), "characters are counted, not bytes");
+        assert_eq!(fts_query("ééé").as_deref(), Some(r#""ééé""#));
+        assert_eq!(fts_query("éééé").as_deref(), Some(r#""éééé"*"#), "characters are counted, not bytes");
         assert_eq!(fts_query("foo bar ").as_deref(), Some(r#""foo" "bar""#));
         // Quotes make a phrase; an unclosed one runs to the end. FTS syntax inside stays literal.
         assert_eq!(fts_query(r#""9 years""#).as_deref(), Some(r#""9 years""#), "a closed quote is finished");
-        assert_eq!(fts_query(r#""9 yea"#).as_deref(), Some(r#""9 yea"*"#));
+        assert_eq!(fts_query(r#""9 year"#).as_deref(), Some(r#""9 year"*"#));
         assert_eq!(fts_query(r#""9  years "#).as_deref(), Some(r#""9 years""#));
         assert_eq!(fts_query(r#""9 y"#).as_deref(), Some(r#""9 y""#));
-        assert_eq!(fts_query(r#""9 ye"#).as_deref(), Some(r#""9 ye""#), "the last word of the phrase counts");
+        assert_eq!(fts_query(r#""9 yea"#).as_deref(), Some(r#""9 yea""#), "the last word of the phrase counts");
         assert_eq!(fts_query(r#"old "9 years" ag"#).as_deref(), Some(r#""old" "9 years" "ag""#));
-        assert_eq!(fts_query(r#"old "9 years" ago"#).as_deref(), Some(r#""old" "9 years" "ago"*"#));
-        assert_eq!(fts_query(r#"a"b OR cd*"#).as_deref(), Some(r#""a" "b OR cd*"*"#));
+        assert_eq!(fts_query(r#"old "9 years" ago"#).as_deref(), Some(r#""old" "9 years" "ago""#));
+        assert_eq!(fts_query(r#"old "9 years" agon"#).as_deref(), Some(r#""old" "9 years" "agon"*"#));
+        assert_eq!(fts_query(r#"a"b OR cde*"#).as_deref(), Some(r#""a" "b OR cde*"*"#));
         assert_eq!(fts_query(r#"foo "" " "#).as_deref(), Some(r#""foo""#));
         assert_eq!(fts_query(r#"""#), None);
     }
@@ -954,8 +983,8 @@ mod tests {
         assert_eq!(phrase_query("9 years").as_deref(), Some(r#""9 years"*"#));
         assert_eq!(phrase_query(" 9   years ").as_deref(), Some(r#""9 years""#));
         assert_eq!(phrase_query("foo b").as_deref(), Some(r#""foo b""#));
-        assert_eq!(phrase_query("foo ba").as_deref(), Some(r#""foo ba""#), "two letters are a whole word");
-        assert_eq!(phrase_query("foo bar").as_deref(), Some(r#""foo bar"*"#));
+        assert_eq!(phrase_query("foo bar").as_deref(), Some(r#""foo bar""#), "three letters are a whole word");
+        assert_eq!(phrase_query("foo barn").as_deref(), Some(r#""foo barn"*"#));
         assert_eq!(phrase_query("years"), None);
         assert_eq!(phrase_query(r#""9 years""#), None, "quotes already ask for a phrase");
         assert_eq!(phrase_query(r#"old "9 years""#), None);

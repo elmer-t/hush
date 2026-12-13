@@ -88,10 +88,12 @@ fn fixture_files_are_cleaned() {
     for rel in &scan.files {
         let p = match import::prepare(source.path(), rel, &rules) {
             Ok(p) => p,
-            Err(PrepareError::Unsupported) => {
+            Err(PrepareError::Unsupported | PrepareError::UnsupportedDocument(_)) => {
                 unsupported.push(rel.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            // The scanned PDF: a document that is read and has no text.
+            Err(PrepareError::Unreadable(reason)) if reason == "no text, scanned pages" => continue,
             Err(e) => panic!("{}: {e}", rel.display()),
         };
         let mut out = format!(
@@ -112,7 +114,7 @@ fn fixture_files_are_cleaned() {
     }
     assert_eq!(
         unsupported,
-        ["archive/docs/brief.doc", "archive/docs/fake.txt", "archive/docs/scan.pdf", "attachments/photo.png"]
+        ["archive/docs/fake.txt", "attachments/photo.png"]
     );
 }
 
@@ -142,6 +144,118 @@ fn page_folders_with_documents_are_imported() {
 }
 
 #[test]
+fn system_and_code_files_are_ignored_and_counted() {
+    let source = tempfile::tempdir().unwrap();
+    for file in [
+        "note.txt",
+        "site.css",
+        "app.js",
+        "tools/setup.ini",
+        "tools/data.csv",
+        "Web.html",
+        "Web_files/a.css",
+        // A `_files` folder that holds documents is an ordinary folder.
+        "Arc.htm",
+        "Arc_files/letter.txt",
+        "Arc_files/print.css",
+    ] {
+        let path = source.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "body { color: red }").unwrap();
+    }
+    let scan = import::scan(source.path()).unwrap();
+    let files: Vec<String> = scan.files.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(files, ["Arc.htm", "Arc_files/letter.txt", "Web.html", "note.txt", "tools/data.csv"]);
+    assert_eq!((scan.ignored, scan.page_assets), (4, 1), "a page's own stylesheet stays a page asset");
+
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), true);
+    assert_eq!((report.files, report.imported, report.ignored), (10, 5, 4));
+    assert_eq!(report.skipped_count, 0, "ignored files are not listed one by one");
+    assert_eq!(report.unsupported, vec![import::FormatCount { format: "web page assets".into(), count: 1 }]);
+    let report = run(&session, source.path(), false);
+    assert_eq!((report.imported, report.ignored), (5, 4));
+    session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["Arc", "Web", "data", "letter", "note"]))).unwrap();
+}
+
+#[test]
+fn documents_are_judged_by_content_before_extension() {
+    let source = tempfile::tempdir().unwrap();
+    // A binary Word format without a reader (Word 2), and without text to salvage.
+    let word2 = b"\xDB\xA5\x2D\x00";
+    let files: [(&str, Vec<u8>); 7] = [
+        ("rich.doc", br"{\rtf1\ansi\deff0 Dear Jan,\par the ferry was \b late\b0  again.}".to_vec()),
+        ("plain.doc", b"Dear Jan,\r\n\r\nThe ferry was late again.\r\n".to_vec()),
+        ("page.wps", b"<html><body><p>Works export</p></body></html>".to_vec()),
+        ("real.doc", [word2.as_slice(), &[0u8; 600]].concat()),
+        ("real 2.doc", [word2.as_slice(), &[0u8; 600]].concat()),
+        ("sheet.wps", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 a Works file".to_vec()),
+        ("empty.doc", Vec::new()),
+    ];
+    for (name, bytes) in files {
+        fs::write(source.path().join(name), bytes).unwrap();
+    }
+    let rules: Vec<_> = Rule::defaults().iter().map(|r| r.compile().unwrap()).collect();
+    let rich = import::prepare(source.path(), Path::new("rich.doc"), &rules).unwrap();
+    assert_eq!(rich.title, "rich");
+    assert!(rich.body.contains("the ferry was late again."), "{}", rich.body);
+    assert!(!rich.body.contains("rtf1"), "{}", rich.body);
+    let plain = import::prepare(source.path(), Path::new("plain.doc"), &rules).unwrap();
+    assert!(plain.body.contains("The ferry was late again."), "{}", plain.body);
+    let real = import::prepare(source.path(), Path::new("real.doc"), &rules).unwrap_err();
+    assert_eq!(real.to_string(), "Word 2 document: no reader for this format, and too little readable text in it to salvage");
+
+    let (_dir, session) = unlocked();
+    let report = run(&session, source.path(), false);
+    assert_eq!(report.imported, 3, "{}", render(&report));
+    assert_eq!(
+        report.unsupported,
+        vec![
+            // An empty file: no signature, nothing to salvage.
+            import::FormatCount { format: "unrecognised .doc document".into(), count: 1 },
+        ]
+    );
+    // Documents whose text was looked for and not found are listed with the reason.
+    let skipped: Vec<&str> = report.skipped.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(skipped, ["real 2.doc", "real.doc", "sheet.wps"]);
+    session.with_vault(|v| Ok(assert_eq!(titles(v, SearchQuery::default()), ["page", "plain", "rich"]))).unwrap();
+}
+
+#[test]
+fn a_large_binary_document_is_not_read_whole() {
+    let source = tempfile::tempdir().unwrap();
+    // A document without a reader is searched for text up to the source cap, not
+    // beyond: there it is turned down on its first bytes.
+    let mut works = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
+    works.resize(import::MAX_TEXT_BYTES as usize + 1, 0);
+    fs::write(source.path().join("big.wri"), &works).unwrap();
+    let huge = fs::File::create(source.path().join("huge.wri")).unwrap();
+    std::io::Write::write_all(&mut &huge, &works[..8]).unwrap();
+    huge.set_len(101 * 1024 * 1024).unwrap();
+    drop(huge);
+    fs::write(source.path().join("big.doc"), "line\n".repeat(import::MAX_TEXT_BYTES as usize / 5 + 1)).unwrap();
+    // A PDF has a reader, which wants the file whole: up to the source cap, not beyond.
+    // The file is sparse, so it takes no room on disk.
+    let pdf = fs::File::create(source.path().join("big.pdf")).unwrap();
+    std::io::Write::write_all(&mut &pdf, b"%PDF-1.4\n").unwrap();
+    pdf.set_len(101 * 1024 * 1024).unwrap();
+    drop(pdf);
+    let rules = [];
+    let e = import::prepare(source.path(), Path::new("big.wri"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "Office document: no reader for this format, and too little readable text in it to salvage");
+    let e = import::prepare(source.path(), Path::new("huge.wri"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "source file too large to read (101 MB; documents up to 100 MB are read)");
+    // An OLE file behind a name that is no document's is counted on its first bytes.
+    fs::rename(source.path().join("huge.wri"), source.path().join("huge.bak")).unwrap();
+    let e = import::prepare(source.path(), Path::new("huge.bak"), &rules).unwrap_err();
+    assert!(matches!(e, PrepareError::UnsupportedDocument(ref k) if k == "Office document"), "{e}");
+    let e = import::prepare(source.path(), Path::new("big.doc"), &rules).unwrap_err();
+    assert!(matches!(e, PrepareError::TooLarge(_)), "{e}");
+    let e = import::prepare(source.path(), Path::new("big.pdf"), &rules).unwrap_err();
+    assert_eq!(e.to_string(), "source file too large to read (101 MB; documents up to 100 MB are read)");
+}
+
+#[test]
 fn import_into_vault() {
     let source = fixture();
     let (_dir, session) = unlocked();
@@ -165,7 +279,7 @@ fn import_into_vault() {
             };
             assert_eq!(titles(v, email).len(), 4);
             let topic = SearchQuery { topic: Some("archive".into()), ..Default::default() };
-            assert_eq!(titles(v, topic).len(), 12, "topic defaults to the top-level folder");
+            assert_eq!(titles(v, topic).len(), 13, "topic defaults to the top-level folder");
             let letters = SearchQuery { folder: Some("archive/letters".into()), ..Default::default() };
             assert!(titles(v, letters).contains(&"letter to Jan (txt)".to_string()), "same-name files are kept apart");
             let cafe = SearchQuery { text: "café".into(), ..Default::default() };
@@ -460,6 +574,40 @@ fn alias_bomb_frontmatter_imports_with_a_warning() {
             let note = &v.folder_notes("", 0, 10)?[0];
             assert_eq!(note.title, "bomb");
             assert!(v.note(note.id)?.body.contains(&yaml), "frontmatter kept as written");
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_saved_page_with_a_query_string_name_imports_next_to_its_sibling() {
+    // Site downloaders save `index.html?s=2&d=1` as `index.html#003Fs=2&d=1`.
+    let source = tempfile::tempdir().unwrap();
+    let folder = source.path().join("site");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("index.html"), "<html><body><p>First page</p></body></html>").unwrap();
+    fs::write(folder.join("index.html#003Fs=2&d=1"), "<html><body><p>Second page</p></body></html>").unwrap();
+    fs::write(folder.join("notes.txt"), "plain notes").unwrap();
+    fs::write(folder.join("notes.t[1]"), "more notes").unwrap();
+    let (_dir, session) = unlocked();
+
+    let dry = run(&session, source.path(), true);
+    let real = run(&session, source.path(), false);
+    assert!(real.skipped.is_empty(), "{}", render(&real));
+    assert_eq!(real.imported, 4);
+    assert_eq!(dry.imported, real.imported);
+    assert_eq!(dry.warnings, real.warnings, "the preview gives the same titles");
+    let warning = |path: &str| real.warnings.iter().find(|w| w.path == path).map(|w| w.message.clone()).unwrap_or_default();
+    assert_eq!(
+        warning("site/index.html#003Fs=2&d=1"),
+        "renamed to 'index (html?s=2&d=1)': another file in this folder has the same name"
+    );
+    session
+        .with_vault(|v| {
+            let site = titles(v, SearchQuery { folder: Some("site".into()), ..Default::default() });
+            // Which of the two notes files is renamed depends on file order.
+            assert!(site == ["index", "index (html?s=2&d=1)", "notes", "notes (t(1))"]
+                || site == ["index", "index (html?s=2&d=1)", "notes", "notes (txt)"], "{site:?}");
             Ok(())
         })
         .unwrap();

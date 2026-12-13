@@ -156,12 +156,15 @@ fn a_mailto_link_is_found_by_its_scheme() {
 }
 
 #[test]
-fn word_starts_match_from_three_letters_and_shorter_is_a_whole_word() {
+fn word_starts_match_from_four_letters_and_shorter_is_a_whole_word() {
     let (_dir, mut vault) = seeded();
     vault.create_note("", "Letters", "a b c li").unwrap();
-    // Three characters are a word start.
-    assert_eq!(titles(&vault, &text("lig")), vec!["Lighthouse", "Dream of the sea"]);
-    assert_eq!(titles(&vault, &text("bud")), vec!["Meeting"]);
+    // Four characters are a word start.
+    assert_eq!(titles(&vault, &text("ligh")), vec!["Lighthouse", "Dream of the sea"]);
+    assert_eq!(titles(&vault, &text("budg")), vec!["Meeting"]);
+    // Three letters match only the word itself (#288).
+    assert_eq!(titles(&vault, &text("lig")), Vec::<String>::new());
+    assert_eq!(titles(&vault, &text("the")), vec!["Dream of the sea", "Lighthouse"]);
     // Two letters match only the word itself, not every word starting with them.
     assert_eq!(titles(&vault, &text("li")), vec!["Letters"]);
     assert_eq!(titles(&vault, &text("bu")), Vec::<String>::new());
@@ -191,11 +194,11 @@ fn quotes_match_an_exact_phrase() {
     assert_eq!(titles(&vault, &text(r#""years 9""#)), Vec::<String>::new(), "word order counts");
     // An unclosed quote runs to the end, and its last word is a prefix while typing.
     assert_eq!(titles(&vault, &text(r#""9 years"#)), vec!["Age"]);
-    assert_eq!(titles(&vault, &text(r#""9 yea"#)), vec!["Age"]);
+    assert_eq!(titles(&vault, &text(r#""9 year"#)), vec!["Age"]);
     assert_eq!(titles(&vault, &text(r#""9 years "#)), vec!["Age"]);
     assert_eq!(titles(&vault, &text(r#""9 y"#)), Vec::<String>::new(), "one letter is a whole word");
     // A closed quote is finished: no prefix.
-    assert_eq!(titles(&vault, &text(r#""9 yea""#)), Vec::<String>::new());
+    assert_eq!(titles(&vault, &text(r#""9 year""#)), Vec::<String>::new());
     // A phrase and a word together.
     assert_eq!(titles(&vault, &text(r#""9 years" lighthouse"#)), vec!["Age"]);
     assert_eq!(titles(&vault, &text(r#""9 years" cats"#)), Vec::<String>::new());
@@ -205,7 +208,7 @@ fn quotes_match_an_exact_phrase() {
 fn unquoted_words_list_phrase_matches_first() {
     let (_dir, vault) = phrases();
     assert_eq!(titles(&vault, &text("9 years")), vec!["Age", "Many years", "Reversed"]);
-    assert_eq!(titles(&vault, &text("9 yea")), vec!["Age", "Many years", "Reversed"], "prefix while typing");
+    assert_eq!(titles(&vault, &text("9 year")), vec!["Age", "Many years", "Reversed"], "prefix while typing");
     // Paging keeps the order.
     let page = |offset| titles(&vault, &SearchQuery { text: "9 years".into(), limit: Some(1), offset, ..Default::default() });
     assert_eq!([page(0), page(1), page(2)].concat(), vec!["Age", "Many years", "Reversed"]);
@@ -216,7 +219,7 @@ fn unquoted_words_list_phrase_matches_first() {
 #[test]
 fn snippets_highlight_the_phrase() {
     let (_dir, vault) = phrases();
-    for query in [r#""9 years""#, r#""9 yea"#, "9 years"] {
+    for query in [r#""9 years""#, r#""9 year"#, "9 years"] {
         let hits = vault.search(&text(query)).unwrap();
         let snippet = hits[0].snippet.as_deref().unwrap();
         assert!(snippet.contains("\u{2}9 years\u{3}"), "{query}: {snippet}");
@@ -240,11 +243,14 @@ fn snippets_mark_matches_in_any_script() {
     let snippet = |t: &str| vault.search(&text(t)).unwrap().first().and_then(|h| h.snippet.clone()).unwrap_or_default();
     assert!(snippet("cafe").contains("\u{2}Café\u{3}"), "{}", snippet("cafe"));
     assert!(snippet("θάλασ").contains("\u{2}θάλασσα\u{3}"), "{}", snippet("θάλασ"));
-    // Only the index knows that `ế` folds to `e`.
-    assert!(snippet("tieng").contains("\u{2}Tiếng\u{3}"), "{}", snippet("tieng"));
+    // Only the index knows that `ế` folds to `e`: asked for a whole word, not for a word
+    // start, where it would cost the search a second pass over the index (#288).
+    assert!(snippet("tieng ").contains("\u{2}Tiếng\u{3}"), "{}", snippet("tieng "));
+    assert_eq!(titles(&vault, &text("tieng")), vec!["Vietnamese"], "still found");
+    assert!(snippet("tieng").is_empty(), "{}", snippet("tieng"));
     assert!(snippet("strasse").is_empty() || snippet("strasse").contains('\u{2}'));
     assert!(snippet("straße").contains("\u{2}Straße\u{3}"), "{}", snippet("straße"));
-    assert!(snippet("flu").contains("\u{2}Fluß\u{3}"), "{}", snippet("flu"));
+    assert!(snippet("fluß").contains("\u{2}Fluß\u{3}"), "{}", snippet("fluß"));
 }
 
 #[test]

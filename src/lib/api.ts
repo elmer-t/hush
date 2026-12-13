@@ -1,6 +1,7 @@
 // Typed wrappers around the Rust commands. The backend owns all vault access.
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { startup, type ShownTimings } from "$lib/startup";
+import type { FrontendTimings } from "$lib/closing.svelte";
 import type { FolderSize } from "$lib/folderTree";
 import type { NotePosition } from "$lib/notePositions";
 
@@ -270,6 +271,8 @@ export type ImportReport = {
   samples: { path: string; folder: string; before: string; after: string }[];
   /** Files whose format can't be read yet, most common first. */
   unsupported: { format: string; count: number }[];
+  /** System and code files (stylesheets, scripts, configuration) left out by extension. */
+  ignored: number;
   cancelled: boolean;
 };
 
@@ -305,6 +308,8 @@ export const LOCKED_EVENT = "vault-locked";
 /** A step of opening the vault as it starts (#307). */
 export const VAULT_OPENING_EVENT = "vault-opening";
 export type OpenStep = "passphrase" | "schema" | "trash" | "starting";
+/** Steps of a lock or close as they start, then the timings (#306); see closing.svelte.ts. */
+export const LOCKING_EVENT = "vault-locking";
 export const CLOSE_EVENT = "close-requested";
 
 export const api = {
@@ -312,16 +317,18 @@ export const api = {
   forgetRecentVault: (path: string) => invoke<void>("forget_recent_vault", { path }),
   createVault: (path: string, passphrase: string) => invoke<VaultInfo>("create_vault", { path, passphrase }),
   openVault: (path: string, passphrase: string) => invoke<VaultInfo>("open_vault", { path, passphrase }),
-  lockVault: () => invoke<void>("lock_vault"),
   /** The first note is shown (or there was none): records how long opening took (#307). */
   vaultShown: (timings: ShownTimings) => invoke<void>("vault_shown", { timings }),
+  /** Interrupts a running search and a compaction, without waiting for the vault (#306). */
+  stopForLock: () => invoke<void>("stop_for_lock"),
+  lockVault: (frontend: FrontendTimings) => invoke<void>("lock_vault", { frontend }),
   vaultStatus: () => invoke<VaultInfo | null>("vault_status"),
   /** The open vault's icon, null when it has none. */
   vaultIcon: () => invoke<VaultIcon | null>("vault_icon"),
   /** Sets the open vault's icon; null removes it. */
   setVaultIcon: (icon: VaultIcon | null) => invoke<void>("set_vault_icon", { icon }),
   touch: () => invoke<void>("touch"),
-  exitApp: () => invoke<void>("exit_app"),
+  exitApp: (frontend: FrontendTimings) => invoke<void>("exit_app", { frontend }),
   autoLockMinutes: () => invoke<number>("auto_lock_minutes"),
   setAutoLockMinutes: (minutes: number) => invoke<void>("set_auto_lock_minutes", { minutes }),
   changePassphrase: (current: string, next: string) => invoke<void>("change_passphrase", { current, new: next }),
@@ -550,6 +557,7 @@ export type ActivityJob =
   | "discover"
   | "migration"
   | "retag"
+  | "freeSpace"
   | "open";
 export type ActivityState = "idle" | "waiting" | "running" | "paused" | "stopped" | "failed";
 export type JobStatus = {

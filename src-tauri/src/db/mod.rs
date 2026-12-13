@@ -49,6 +49,7 @@ pub use links::{Backlink, OutgoingLink, Resolution, SNIPPET_CHARS};
 pub use lock::lock_path;
 pub use metadata::{MetadataEdit, MetadataEditReport, TitledNote};
 pub use notes::{FolderSize, NewNote, Note, NoteSummary, ReadStatus};
+pub(crate) use notes::validate_title;
 pub use positions::{NOTE_POSITIONS_SETTING, NotePosition, RESTORE_POSITION_SETTING};
 pub use reasons::{MAX_VIA, Reasons};
 pub use recent::{
@@ -195,6 +196,12 @@ impl Vault {
     /// Lets another thread stop the statement running on this connection.
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// Runs a query returning one integer, for tests outside `db` (a slow search).
+    #[cfg(test)]
+    pub(crate) fn query_i64(&self, sql: &str) -> Result<i64> {
+        Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
     }
 
     /// Checks `passphrase` against the vault file on a separate, read-only connection.

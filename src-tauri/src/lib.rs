@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod discover;
 pub mod embed;
+pub mod free_space;
 pub mod graph;
 pub mod import;
 pub mod locale;
@@ -26,14 +27,17 @@ use crate::commands::embeddings::Indexer;
 use crate::commands::import::ImportJob;
 use crate::commands::models::Downloads;
 use crate::commands::window::{StartupWindow, KEPT_STATE};
-use crate::commands::{CLOSE_EVENT, LOCKED_EVENT};
+use crate::commands::CLOSE_EVENT;
+use crate::commands::vault::{ClosingTimings, FrontendLockTimings, report_lock_step, report_locked};
 use crate::config::Config;
 use crate::embed::models::ModelDirs;
-use crate::session::Session;
+use crate::session::{LockReason, Session};
 
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long the frontend gets to save pending edits before the app exits anyway.
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// After that, how much longer a command already waiting for the vault (a save) gets.
+const CLOSE_SAVE_GRACE: Duration = Duration::from_secs(10);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -54,6 +58,7 @@ pub fn run() {
         .manage(Downloads::default())
         .manage(StartupWindow::default())
         .manage(crate::commands::opening::OpenTimings::default())
+        .manage(ClosingTimings::default())
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("config.json");
             let config = Config::new(config_path.clone());
@@ -90,8 +95,11 @@ pub fn run() {
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(IDLE_CHECK_INTERVAL);
-                    if handle.state::<Session>().lock_if_idle() {
-                        let _ = handle.emit(LOCKED_EVENT, "idle");
+                    // Announced before it waits for the vault, so the notes are hidden
+                    // at once (#306).
+                    let timings = handle.state::<Session>().lock_if_idle(&mut report_lock_step(&handle, LockReason::Idle));
+                    if timings.is_some() {
+                        report_locked(&handle, LockReason::Idle, &FrontendLockTimings::default(), timings);
                     }
                 }
             });
@@ -112,7 +120,16 @@ pub fn run() {
             let _ = window.emit(CLOSE_EVENT, ());
             let app = app.clone();
             std::thread::spawn(move || {
+                // The save the frontend starts now must not queue behind a search (#306).
+                app.state::<Session>().stop_for_lock();
                 std::thread::sleep(CLOSE_GRACE);
+                // A save still waiting for the vault would be lost to the lock on exit,
+                // which could take the vault first: let it finish, within reason.
+                let session = app.state::<Session>();
+                let until = std::time::Instant::now() + CLOSE_SAVE_GRACE;
+                while session.foreground_waiting() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 app.exit(0);
             });
         })
@@ -126,6 +143,7 @@ pub fn run() {
             commands::vault::create_vault,
             commands::vault::open_vault,
             commands::opening::vault_shown,
+            commands::vault::stop_for_lock,
             commands::vault::lock_vault,
             commands::vault::vault_status,
             commands::vault::vault_icon,
@@ -251,10 +269,12 @@ pub fn run() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let session = app.state::<Session>();
-                // Quitting doesn't wait minutes for a compaction: stopped, it leaves the
-                // vault as it was.
-                session.cancel_compaction();
-                session.lock();
+                // Quitting doesn't wait minutes for a compaction or a search: `lock_with`
+                // stops both first, and a stopped compaction leaves the vault as it was.
+                let frontend = app.state::<ClosingTimings>().take();
+                let timings = session.lock_with(&mut report_lock_step(app, LockReason::Close));
+                // The window may no longer paint; the closing screen is up already.
+                report_locked(app, LockReason::Close, &frontend, timings);
             }
         });
 }

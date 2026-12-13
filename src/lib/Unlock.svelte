@@ -21,7 +21,11 @@
   // The 256 px Tauri app icon, so the unlock screen always matches the installed icon.
   import appIcon from "../../src-tauri/icons/128x128@2x.png";
 
-  let { lockReason, onunlock }: { lockReason: LockReason | null; onunlock: (vault: VaultInfo) => void } = $props();
+  let {
+    lockReason,
+    lockTook = null,
+    onunlock,
+  }: { lockReason: LockReason | null; lockTook?: string | null; onunlock: (vault: VaultInfo) => void } = $props();
 
   const FILTERS = [{ name: "Hush vault", extensions: ["hush"] }];
 
@@ -280,6 +284,10 @@
           <Icon name="clock" strokeWidth={2} />
           <span>The vault was locked after a period of inactivity.</span>
         </p>
+      {/if}
+      {#if lockTook}
+        <!-- How long the last lock took, step by step (#306). -->
+        <p class="muted lock-took">{lockTook}</p>
       {/if}
 
       {#if recent.length > 0 || picked}
@@ -620,6 +628,11 @@
     font-size: var(--fs-sm);
     color: var(--muted);
   }
+  .lock-took {
+    margin: 0;
+    font-size: var(--fs-sm);
+  }
+
   .upgrade {
     margin: 8px 0 0;
     font-size: 0.9em;

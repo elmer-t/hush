@@ -7,6 +7,10 @@ title: README
 created: 2010-01-01 00:00 UTC (Modified)
 updated: 2010-01-01 00:00 UTC
 -----
+---
+imported_from: README.md
+imported_as: markdown
+---
 # Welcome
 
 This vault is a test fixture. It mixes clean Obsidian notes with pages saved from an old online journal, which contain HTML and hard line breaks.

@@ -231,7 +231,7 @@ fn clean_block(block: &str, dropped: &mut BTreeSet<String>) -> String {
 
 /// Converts HTML to Markdown, undoing the escapes of Markdown-like text and tidying
 /// the whitespace HTML would have collapsed.
-fn convert(html: &str) -> String {
+pub(super) fn convert(html: &str) -> String {
     let md = CONVERTER.with(|c| c.convert(html)).unwrap_or_default();
     let md = ESCAPE.replace_all(&md, "$1").replace('\u{a0}', " ");
     // Twice, as matches can't overlap ("a  b  c").
@@ -286,7 +286,7 @@ fn unwrap(text: &str) -> String {
 }
 
 /// A line of plain paragraph text, as opposed to blank lines and other block syntax.
-fn is_paragraph_line(line: &str) -> bool {
+pub(super) fn is_paragraph_line(line: &str) -> bool {
     static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)").unwrap());
     static RULE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}|=+)\s*$").unwrap());

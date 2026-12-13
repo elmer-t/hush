@@ -37,6 +37,11 @@ pub const CLOSE_EVENT: &str = "close-requested";
 /// Emitted with the reason (`"manual"` or `"idle"`) whenever the vault locks.
 pub const LOCKED_EVENT: &str = "vault-locked";
 
+/// Emitted with a [`vault::LockProgress`] while the vault locks or the app closes (#306):
+/// first before the backend waits for anything, so the frontend hides the notes at once,
+/// then per step, and last with the timings just before [`LOCKED_EVENT`].
+pub const LOCKING_EVENT: &str = "vault-locking";
+
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
     #[error(transparent)]
