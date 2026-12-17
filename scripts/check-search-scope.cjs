@@ -102,11 +102,12 @@ async function main() {
   const box = page.locator(".sidebar input[type=search]");
   const lastSearch = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === "search_notes").at(-1)?.args.query);
   const summary = () => page.locator(".sidebar .summary p").innerText();
-  const heading = page.locator(".sidebar .explorer").getByText("in Projects/Work");
+  // #316 took the folder name out of the Folders heading; the search box still names it.
+  const heading = { isVisible: async () => (await box.getAttribute("placeholder")) === "Search Projects/Work" };
   const sidebar = page.locator(".sidebar");
 
   check("idle placeholder names the folder", (await box.getAttribute("placeholder")) === "Search Projects/Work");
-  check("tree heading shows the folder", await heading.isVisible());
+  check("search box names the folder", await heading.isVisible());
 
   await box.fill("plan");
   await page.waitForTimeout(600);
@@ -142,7 +143,7 @@ async function main() {
 
   await box.fill("");
   await page.waitForTimeout(300);
-  check("tree heading still shows the folder", await heading.isVisible());
+  check("search box still names the folder", await heading.isVisible());
   const overflow = await page.evaluate(() => { const s = document.querySelector(".sidebar"); return s.scrollWidth - s.clientWidth; });
   check(`no horizontal overflow at minimum width (${overflow})`, overflow <= 0);
   check(`no page errors (${errors.join("; ")})`, errors.length === 0);

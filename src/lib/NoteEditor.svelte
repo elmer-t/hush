@@ -166,6 +166,10 @@
     }
   }
 
+  // The folder field is as wide as its path (the font is monospaced, so `ch` fits it),
+  // and only clipped when the toolbar has no room for all of it (#316).
+  const folderWidth = $derived(`${Math.max(folder.length, "No folder".length) + 1}ch`);
+
   const statusText = $derived(
     { saved: "Saved", pending: "Edited", saving: "Saving…", failed: "Not saved" }[status],
   );
@@ -322,6 +326,7 @@
         <input
           placeholder="No folder"
           spellcheck="false"
+          style:width={folderWidth}
           bind:value={folder}
           onblur={commitName}
           onkeydown={nameKeydown}
@@ -431,6 +436,9 @@
     border-bottom: 1px solid var(--border);
   }
 
+  /* The folder field counts as 160 px when the line is laid out, so a long path is clipped
+     before the controls move to a second line; they only wrap when not even that fits. Then
+     it grows up to the width of its path, taking the free space before the spacer does (#316). */
   .toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -438,7 +446,14 @@
     gap: 10px;
   }
 
+  .toolbar > :not(.folder, .spacer) {
+    flex: none;
+  }
+
   .folder {
+    flex: 1000 1 160px;
+    min-width: 0;
+    max-width: max-content;
     flex-direction: row;
     align-items: center;
     gap: 6px;
@@ -450,8 +465,10 @@
   }
 
   .folder input {
-    width: 220px;
+    flex: 0 1 auto;
+    min-width: 0;
     min-height: 0;
+    text-overflow: ellipsis;
     padding: 0;
     border: none;
     outline: none;
