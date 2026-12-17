@@ -40,6 +40,9 @@
     ondropnotes: (ids: number[], folder: string) => void;
     /** Folder `from` dropped onto folder `to` (`""` is the top level). */
     ondropfolder: (from: string, to: string) => void;
+    /** Whether only the Folders heading shows. */
+    collapsed: boolean;
+    ontogglecollapsed: () => void;
   };
   let {
     folders,
@@ -59,6 +62,8 @@
     onerror,
     ondropnotes,
     ondropfolder,
+    collapsed,
+    ontogglecollapsed,
   }: Props = $props();
 
   /** The visible note rows in display order; notes in collapsed folders are left out. */
@@ -401,21 +406,18 @@
 
 <div class="explorer" data-hush="folder-tree">
   <div class="heading">
-    <span class="label">Folders</span>
-    {#if selectedFolder}
-      <button
-        class="link target"
-        onclick={() => onselectfolder(null)}
-        title="New notes and folders go to {selectedFolder}. Click to use the top level."
-      >
-        in {selectedFolder}
-      </button>
-    {/if}
+    <button class="toggle" aria-expanded={!collapsed} onclick={ontogglecollapsed}>
+      <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={14} strokeWidth={2} />
+      <span class="label">Folders</span>
+    </button>
     <span class="spacer"></span>
     <span class="size" title="All notes">{formatSize(sizes.get("") ?? 0)}</span>
     <button
       class="ghost small icon"
-      onclick={() => (naming = true)}
+      onclick={() => {
+        if (collapsed) ontogglecollapsed();
+        naming = true;
+      }}
       aria-label="New folder"
       title={selectedFolder ? `New folder in ${selectedFolder}` : "New folder"}
     >
@@ -436,8 +438,11 @@
     </form>
   {/if}
 
+  <!-- A click on the empty space below the rows makes the top level the target for new
+       notes and folders, as a drop there already does. -->
   <div
     class="rows"
+    class:collapsed
     class:drop-target={dropKey === ""}
     role="tree"
     tabindex="-1"
@@ -447,6 +452,7 @@
     bind:clientHeight={viewHeight}
     onscroll={() => (scrollTop = tree?.scrollTop ?? 0)}
     {onkeydown}
+    onclick={(e) => e.target === tree && onselectfolder(null)}
     ondragover={dragOver}
     ondragleave={dragLeave}
     ondrop={drop}
@@ -565,12 +571,23 @@
     color: var(--muted);
   }
 
-  .target {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-family: var(--mono);
-    font-size: var(--fs-sm);
+  /* Chevron and label, like the Recently opened heading. */
+  .toggle {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    min-height: 26px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  /* Hidden rather than removed, so the scroll position and loaded rows stay. */
+  .rows.collapsed {
+    display: none;
   }
 
   .spacer {

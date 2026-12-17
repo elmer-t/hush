@@ -96,6 +96,8 @@ export const KEYS = {
   showInternals: "hush.layout.showInternals",
   showActivity: "hush.layout.showActivity",
   activitySplit: "hush.layout.activitySplit",
+  /** Whether the sidebar's Folders tree is collapsed to its heading (#316). */
+  foldersCollapsed: "hush.layout.foldersCollapsed",
   view: "hush.layout.view",
   graph: "hush.graph.display",
   /** System, Light or Dark (#173); see `theme.ts`. */

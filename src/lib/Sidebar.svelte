@@ -29,6 +29,7 @@
     updateNote,
   } from "$lib/explorer.svelte";
   import { isToggle } from "$lib/selection";
+  import { isBoolean, KEYS, loadStored, saveStored } from "$lib/layout";
   import ContextMenu, { type MenuItem } from "$lib/ContextMenu.svelte";
   import ExplorerTree from "$lib/ExplorerTree.svelte";
   import { inFolder } from "$lib/markdown";
@@ -168,6 +169,8 @@
   // The "Recently opened" section: empty when the list is off or nothing was opened yet.
   let recentOpened = $state<NoteSummary[]>([]);
   let recentCollapsed = $state(false);
+  // The Folders tree folded to its heading. Pure layout, so per device (localStorage).
+  let foldersCollapsed = $state(loadStored(KEYS.foldersCollapsed, false, isBoolean));
 
   const allFolders = $derived([...folders, ...emptyFolders]);
   // Folder (lowercased, "" for the vault) -> bytes in it and below it.
@@ -218,6 +221,11 @@
   function toggleRecent() {
     recentCollapsed = !recentCollapsed;
     api.setRecentOpenedCollapsed(recentCollapsed).catch((e) => (error = errorMessage(e)));
+  }
+
+  function toggleFolders() {
+    foldersCollapsed = !foldersCollapsed;
+    saveStored(KEYS.foldersCollapsed, foldersCollapsed);
   }
 
   function openRecent(id: number) {
@@ -729,6 +737,7 @@
 
 <div class="sidebar" data-hush="sidebar">
   <div class="top">
+    <div class="search-row">
     <label class="search" class:active={text !== ""}>
       <Icon name="search" />
       <input
@@ -749,6 +758,18 @@
         <span class="kbd key">Ctrl K</span>
       {/if}
     </label>
+      <button
+        class="icon filters"
+        onclick={toggleFilters}
+        aria-label={filterCount > 0 ? `Filters (${filterCount} on)` : "Filters"}
+        title="Filters"
+        aria-expanded={showFilters}
+        aria-pressed={filterCount > 0}
+      >
+        <Icon name="filter" size={16} />
+        {#if filterCount > 0}<span class="count">{filterCount}</span>{/if}
+      </button>
+    </div>
     {#if searching}
       <div class="switches">
         <div
@@ -790,27 +811,17 @@
       </div>
     {/if}
     <div class="bar">
-      <div data-hush="tabs" class="segmented" role="group" aria-label="Note list view">
-        <button aria-pressed={view === "tree"} onclick={() => setView("tree")}>Tree</button>
-        <button aria-pressed={view === "recent"} onclick={() => setView("recent")}>Recent</button>
+      <div data-hush="tabs" class="segmented views" role="group" aria-label="Note list view">
+        <button aria-pressed={view === "tree"} onclick={() => setView("tree")}><span>Tree</span></button>
+        <button aria-pressed={view === "recent"} onclick={() => setView("recent")}><span>Recent</span></button>
         <button
           aria-pressed={view === "suggestions"}
           onclick={() => setView("suggestions")}
-          title="Review one tag's suggestions across the vault"
+          title="Suggestions: review one tag's suggestions across the vault"
         >
-          Suggestions
+          <span>Suggestions</span>
         </button>
       </div>
-      <div class="spacer"></div>
-      <button
-        class="small filters"
-        onclick={toggleFilters}
-        aria-expanded={showFilters}
-        aria-pressed={filterCount > 0}
-      >
-        <Icon name="filter" size={14} />
-        Filters{#if filterCount > 0}<span class="count">{filterCount}</span>{/if}
-      </button>
     </div>
     {#if showFilters}
       <SearchFilters bind:filters {facets} />
@@ -837,7 +848,7 @@
   {:else if view === "tree" && !searching && !foldersLoaded}
     <p class="loading muted" role="status">Loading the folders…</p>
   {:else if view === "tree" && !searching}
-    <div class="explorer">
+    <div class="explorer" class:collapsed={foldersCollapsed}>
       <ExplorerTree
         bind:this={explorer}
         folders={allFolders}
@@ -857,6 +868,8 @@
         onerror={(e) => (error = errorMessage(e))}
         ondropnotes={(ids, folder) => void dropNotes(ids, folder)}
         ondropfolder={(from, to) => void dropFolder(from, to)}
+        collapsed={foldersCollapsed}
+        ontogglecollapsed={toggleFolders}
       />
     </div>
   {:else}
@@ -1056,6 +1069,7 @@
     padding: 12px;
     max-height: 60%;
     overflow-y: auto;
+    container: sidebar-top / inline-size;
   }
 
   .search {
@@ -1099,18 +1113,62 @@
     border-radius: var(--radius-sm);
   }
 
-  .bar {
+  /* The search box takes the row; the Filters button sits at its right. */
+  .search-row {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
 
-  .spacer {
+  .search-row .search {
     flex: 1;
+    min-width: 0;
+  }
+
+  /* Tree, Recent and Suggestions share the full width, each growing from its label. At the
+     narrowest sidebar a label that doesn't fit ends in an ellipsis. */
+  .views {
+    display: flex;
+    width: 100%;
+  }
+
+  .views button {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 6px;
+  }
+
+  .views span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The narrowest sidebars: smaller view labels, and the search box drops its Ctrl K hint
+     (the shortcut still works) so the Filters button doesn't squeeze out the placeholder. */
+  @container sidebar-top (max-width: 230px) {
+    .views {
+      gap: 0;
+    }
+
+    .views button {
+      padding: 0 4px;
+      font-size: var(--fs-sm);
+    }
+
+    .search .key {
+      display: none;
+    }
   }
 
   .filters {
+    position: relative;
+    flex: none;
+    width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
     background: transparent;
     color: var(--text-2);
   }
@@ -1121,7 +1179,11 @@
     color: var(--accent);
   }
 
+  /* The number of filters on, as a badge on the button's corner. */
   .count {
+    position: absolute;
+    top: -6px;
+    right: -6px;
     min-width: 18px;
     padding: 0 5px;
     border-radius: var(--radius-full);
@@ -1187,6 +1249,12 @@
   .explorer {
     flex: 1;
     min-height: 120px;
+  }
+
+  /* Folded to its heading, which then sits right under Recently opened. */
+  .explorer.collapsed {
+    flex: none;
+    min-height: 0;
   }
 
   .results {
