@@ -333,6 +333,12 @@ export const api = {
   spellLanguages: () => invoke<SpellLanguage[]>("spell_languages"),
   /** The ones among `words` that none of the languages (by id) knows. */
   checkWords: (words: string[], languages: string[]) => invoke<string[]>("check_words", { words, languages }),
+  /** Up to 5 corrections for a wrong word, the closest first; can take a second. */
+  suggestWords: (word: string, languages: string[]) => invoke<string[]>("suggest_words", { word, languages }),
+  /** The open vault's own words, which count as right; the other two resolve to the new list. */
+  personalWords: () => invoke<string[]>("personal_words"),
+  addPersonalWord: (word: string) => invoke<string[]>("add_personal_word", { word }),
+  removePersonalWord: (word: string) => invoke<string[]>("remove_personal_word", { word }),
   touch: () => invoke<void>("touch"),
   exitApp: (frontend: FrontendTimings) => invoke<void>("exit_app", { frontend }),
   autoLockMinutes: () => invoke<number>("auto_lock_minutes"),

@@ -1,7 +1,7 @@
 // Browser check for spelling (#319): in Source and Live only the misspelled words have the
 // wavy line, in both themes; not the word being typed; the lines follow edits; a late answer
 // draws nothing in the wrong place; a failing backend leaves the editor alone; the choices in
-// Settings work at once and after a restart; the webview's own checker is off everywhere.
+// Settings work at once and after a restart; the menu on a misspelled word (#320); the webview's own checker is off everywhere.
 // Also measures a keystroke in a 5,000-line note with checking on and off.
 // Needs `npm run dev` (Vite on :1420, or HUSH_DEV_URL) and Playwright:
 //   bash scripts/browser-check.sh spelling [screenshot dir]
@@ -28,7 +28,7 @@ function mocks() {
     confirm_trash: true, recent_opened_count: 10, restore_position: true, tag_list: [], tag_training: [], folders: [], model_downloads: [],
     "plugin:app|version": "0", suggestion_threshold: { model: "", threshold: null, default: 0.8 },
   };
-  window.backend = { calls: [], delay: 0, fail: false };
+  window.backend = { calls: [], delay: 0, fail: false, suggestDelay: 0, own: [] };
   window.__TAURI_INTERNALS__ = {
     transformCallback: () => 0,
     invoke: async (cmd, args) => {
@@ -40,6 +40,13 @@ function mocks() {
         const known = [...(args.languages.includes("nl") ? DUTCH : []), ...(args.languages.includes("en-US") ? ENGLISH : [])];
         return args.words.filter((w) => !known.includes(w.toLowerCase()));
       }
+      if (cmd === "suggest_words") {
+        await new Promise((r) => setTimeout(r, window.backend.suggestDelay));
+        return { mistaek: ["mistake", "mistakes"], fuot: ["fout", "foto", "voet"] }[args.word] ?? [];
+      }
+      if (cmd === "personal_words") return [...window.backend.own];
+      if (cmd === "add_personal_word") return (window.backend.own.push(args.word), [...window.backend.own]);
+      if (cmd === "remove_personal_word") return (window.backend.own = window.backend.own.filter((w) => w !== args.word));
       if (cmd.startsWith("plugin:event|")) return 1;
       if (cmd in settings) return structuredClone(settings[cmd]);
       // The app's own start, behind the harness, asks for more; that is not what is checked.
@@ -236,6 +243,107 @@ async function main() {
     await again.close();
   }
 
+  async function menu(mode) {
+    const tag = `menu, ${mode}`;
+    const page = await open(browser, "light");
+    await mount(page, DOC, mode);
+    const text = () => page.evaluate(() => window.h.view.state.doc.toString());
+    const word = (w) => page.locator(".cm-misspelled", { hasText: w });
+    const box = page.getByRole("menu");
+    const item = (name) => box.getByRole("menuitem", { name, exact: true });
+    const focused = () => page.evaluate(() => document.activeElement?.closest(".cm-content") ? "editor" : document.activeElement?.textContent.trim());
+
+    await word("mistaek").click({ button: "right" });
+    await item("mistake").waitFor();
+    const labels = (await box.getByRole("menuitem").allTextContents()).map((t) => t.trim());
+    check(`${tag}: suggestions, then add and ignore`, same(labels, ["mistake", "mistakes", "Add to dictionary", "Ignore until locked"]), labels);
+    check(`${tag}: the first suggestion has the focus`, (await focused()) === "mistake", await focused());
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/spelling-menu-${mode}.png` });
+    await item("mistake").click();
+    const corrected = await text();
+    check(`${tag}: a suggestion replaces the word`, corrected === DOC.replace("mistaek", "mistake") && (await focused()) === "editor", corrected);
+    await page.keyboard.type("n");
+    await page.keyboard.press("Control+z");
+    check(`${tag}: typing after it is a step of its own`, (await text()) === corrected, await text());
+    await page.keyboard.press("Control+z");
+    check(`${tag}: one undo brings the word back`, (await text()) === DOC, await text());
+    await page.waitForTimeout(450);
+
+    // While the suggestions are looked up, nothing that is there moves when they arrive.
+    await page.evaluate(() => (window.backend.suggestDelay = 400));
+    await word("fuot").click({ button: "right" });
+    const looking = await box.textContent();
+    const before = await item("Add to dictionary").boundingBox();
+    await item("fout").waitFor();
+    const after = await item("Add to dictionary").boundingBox();
+    check(`${tag}: opens before the suggestions, and an item never moves down`, looking.includes("Looking for suggestions") && after.y <= before.y, [looking, before, after]);
+    await page.keyboard.press("Escape");
+    check(`${tag}: Escape closes it and returns the focus`, (await box.count()) === 0 && (await focused()) === "editor", await focused());
+
+    // An answer for a menu that was closed, while another word's is open.
+    await word("mistaek").click({ button: "right" });
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => (window.backend.suggestDelay = 1200));
+    await word("lnik").click({ button: "right" });
+    await page.waitForTimeout(700);
+    check(`${tag}: a late answer for another word is dropped`, (await item("mistake").count()) === 0 && (await box.textContent()).includes("Looking"));
+    await box.getByText("No suggestions").waitFor();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => (window.backend.suggestDelay = 0));
+
+    // Keyboard only.
+    for (const key of ["Shift+F10", "ContextMenu"]) {
+      await page.evaluate(() => window.h.cursor(window.h.view.state.doc.toString().indexOf("fuot") + 1));
+      await page.keyboard.press(key);
+      await item("fout").waitFor();
+      await page.keyboard.press("ArrowDown");
+      check(`${tag}: ${key} opens it at the cursor, arrows move`, (await focused()) === "foto", await focused());
+      await page.keyboard.press("Escape");
+    }
+
+    await page.evaluate(() => (window.backend.suggestDelay = 1000));
+    await word("fuot").click({ button: "right" });
+    await page.keyboard.press("ArrowUp");
+    check(`${tag}: ArrowUp during the lookup goes to the last item`, (await focused()) === "Ignore until locked", await focused());
+    await page.evaluate(() => window.h.insert(window.h.view.state.doc.length, window.h.view.state.doc.length, " "));
+    await page.waitForTimeout(50);
+    check(`${tag}: closes when the text changes`, (await box.count()) === 0);
+    await page.evaluate(() => (window.backend.suggestDelay = 0));
+
+    // The webview's own menu everywhere else.
+    await page.evaluate(() => {
+      window.prevented = [];
+      window.addEventListener("contextmenu", (e) => window.prevented.push(e.defaultPrevented));
+    });
+    await page.evaluate(() => {
+      const at = window.h.view.coordsAtPos(window.h.view.state.doc.toString().indexOf("avonds") + 2);
+      const target = document.elementFromPoint(at.left, at.top + 4);
+      target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.left, clientY: at.top + 4 }));
+      const empty = document.querySelector(".cm-content").getBoundingClientRect();
+      document.querySelector(".cm-content").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: empty.right - 4, clientY: empty.bottom - 4 }));
+    });
+    check(`${tag}: a correct word and empty space keep the usual menu`, same(await page.evaluate(() => window.prevented), [false, false]) && (await box.count()) === 0);
+
+    // Own words and ignored words.
+    await word("fuot").click({ button: "right" });
+    await item("Ignore until locked").click();
+    await page.waitForTimeout(200);
+    let words = await underlined(page);
+    check(`${tag}: an ignored word loses its line`, same(words, ["mistaek", "lnik", "alais"]), words);
+    await word("lnik").click({ button: "right" });
+    await item("Add to dictionary").click();
+    await page.waitForTimeout(200);
+    words = await underlined(page);
+    check(`${tag}: an added word loses its line`, same(words, ["mistaek", "alais"]) && same(await page.evaluate(() => window.backend.own), ["lnik"]), words);
+    if (SHOTS) await page.locator("[data-spelling]").screenshot({ path: `${SHOTS}/spelling-own-words.png` });
+    await page.getByRole("button", { name: "Remove lnik" }).click();
+    await page.waitForTimeout(200);
+    words = await underlined(page);
+    check(`${tag}: removing it in Settings brings the line back`, same(words, ["mistaek", "lnik", "alais"]), words);
+    check(`${tag}: no page errors`, page.errors.length === 0, page.errors);
+    await page.close();
+  }
+
   async function speed() {
     const page = await open(browser, "light");
     const lines = Array.from({ length: 5000 }, (_, i) => (i % 10 === 0 ? `## Kop ${i}` : i % 2 ? "" : "Dit is de **tekst** met een fuot en `code` in [[Doel|the text]]. ".repeat(4)));
@@ -261,7 +369,7 @@ async function main() {
   }
 
   await Promise.all(["light", "dark"].flatMap((s) => ["source", "live"].map((m) => editor(s, m))));
-  await settings();
+  await Promise.all([settings(), menu("source"), menu("live")]);
   // Alone: the other pages would disturb the timing.
   await speed();
   await browser.close();

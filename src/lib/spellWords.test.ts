@@ -3,7 +3,7 @@ import { EditorState, type Extension } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { codeLanguage } from "$lib/codeHighlight";
 import { liveLanguage } from "$lib/livePreview";
-import { findWords, misspelled, SpellResults, wordRangeAt } from "$lib/spellWords";
+import { findWords, isOwnWord, misspelled, SpellResults, wordRangeAt } from "$lib/spellWords";
 import { parsed } from "$lib/testing/parsed";
 
 const MODES: [string, () => Extension][] = [
@@ -119,6 +119,14 @@ describe("wordRangeAt", () => {
   it("is null between words", () => expect(wordRangeAt(state, 11)).toBeNull());
 });
 
+describe("isOwnWord", () => {
+  const own = new Set(["havenkantoor", "ijsclubhuis", "Wantij", "McFuot"]);
+  it.each(["havenkantoor", "Havenkantoor", "HAVENKANTOOR", "IJsclubhuis", "Ijsclubhuis", "Wantij", "WANTIJ", "McFuot"])(
+    "accepts %s", (word) => expect(isOwnWord(own, word)).toBe(true));
+  it.each(["havenKantoor", "wantij", "wanTIJ", "mcfuot", "Mcfuot", "haven", ""])(
+    "does not accept %s", (word) => expect(isOwnWord(own, word)).toBe(false));
+});
+
 describe("SpellResults", () => {
   it("asks about each word once, also while the first answer is under way", async () => {
     const asked: string[][] = [];
@@ -140,6 +148,17 @@ describe("SpellResults", () => {
     fail = false;
     await results.request(["goed"]);
     expect(results.isRight("goed")).toBe(true);
+  });
+
+  it("takes own words as right, before what the dictionaries say", async () => {
+    const own = new Set<string>();
+    const results = new SpellResults(async (words) => words, (w) => own.has(w));
+    await results.request(["fuot"]);
+    expect(results.isRight("fuot")).toBe(false);
+    own.add("fuot");
+    expect(results.isRight("fuot")).toBe(true);
+    own.delete("fuot");
+    expect(results.isRight("fuot")).toBe(false);
   });
 
   it("drops an answer that arrives after clear", async () => {

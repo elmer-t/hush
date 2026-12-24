@@ -192,6 +192,26 @@ export function wordRangeAt(state: EditorState, pos: number): DocRange | null {
 }
 
 /**
+ * Whether `word` is one of the user's own words. One in lowercase also stands for the word
+ * with a capital, as at the start of a sentence; one with a capital, a name, does not stand
+ * for the word without. All capitals are fine for both.
+ */
+export function isOwnWord(own: ReadonlySet<string>, word: string): boolean {
+  if (own.has(word)) return true;
+  const lower = word.toLowerCase();
+  if (own.has(lower) && (word === capitalized(lower) || word === capitalizedIJ(lower))) return true;
+  return word === word.toUpperCase() && [...own].some((w) => w.toUpperCase() === word);
+}
+
+/** `IJsbeer`: in Dutch `ij` is one letter. */
+const capitalizedIJ = (lower: string) => lower.replace(/^ij/, "IJ");
+
+function capitalized(lower: string): string {
+  const [first = "", ...rest] = lower;
+  return first.toUpperCase() + rest.join("");
+}
+
+/**
  * What the backend answered, per word, for the languages in use. In memory only: words are
  * note content, and the reload on lock discards them.
  */
@@ -200,13 +220,18 @@ export class SpellResults {
   /** The words being asked about, with the call that will answer. */
   #asked = new Map<string, Promise<void>>();
   #ask: (words: string[]) => Promise<string[]>;
+  #isOwn: (word: string) => boolean;
 
-  /** `ask` resolves to the wrong ones among the words it is given. */
-  constructor(ask: (words: string[]) => Promise<string[]>) {
+  /**
+   * `ask` resolves to the wrong ones among the words it is given; `isOwn` names the ones
+   * that are right whatever it says, and are not asked about.
+   */
+  constructor(ask: (words: string[]) => Promise<string[]>, isOwn: (word: string) => boolean = () => false) {
     this.#ask = ask;
+    this.#isOwn = isOwn;
   }
 
-  isRight: Lookup = (word) => this.#right.get(word);
+  isRight: Lookup = (word) => this.#isOwn(word) || this.#right.get(word);
 
   /**
    * Asks about the words that are neither known nor being asked, and resolves when all of
@@ -236,7 +261,7 @@ export class SpellResults {
     }
   }
 
-  /** Forgets every answer: other languages are in use, or the user's own words changed. */
+  /** Forgets every answer: other languages are in use. */
   clear() {
     this.#right = new Map();
     this.#asked = new Map();

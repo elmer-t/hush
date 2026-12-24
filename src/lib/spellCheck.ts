@@ -67,10 +67,13 @@ export const underlines = StateField.define<Underlines>({
     ),
 });
 
+/** An underlined word and its place; `word` is what the dictionary was asked about. */
+export type Misspelled = DocRange & { word: string };
+
 /** The misspelled word at `pos`, ends included, or null. For the menu on it (#320). */
-export function misspelledAt(state: EditorState, pos: number): (DocRange & { word: string }) | null {
+export function misspelledAt(state: EditorState, pos: number): Misspelled | null {
   const field = state.field(underlines, false);
-  let found: (DocRange & { word: string }) | null = null;
+  let found: Misspelled | null = null;
   field?.wrong.between(pos, pos, (from, to, mark) => {
     found = { from, to, word: mark.spec.word };
     return false;
