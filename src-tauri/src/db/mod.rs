@@ -7,6 +7,7 @@ mod embeddings;
 mod graph;
 mod heads;
 mod icon;
+mod images;
 mod internals;
 mod links;
 mod lock;
@@ -44,6 +45,7 @@ pub use heads::{
     new_stored_head,
 };
 pub use icon::{VAULT_ICON_SETTING, VaultIcon};
+pub use images::{ImageInfo, StoredImage};
 pub use internals::{HeadTime, NoteInternals, NoteTag, NoteVector, TagSource};
 pub use links::{Backlink, OutgoingLink, Resolution, SNIPPET_CHARS};
 pub use lock::lock_path;
@@ -114,6 +116,14 @@ pub enum Error {
     UpgradeDiskFull,
     #[error("could not check the free disk space: {0}")]
     DiskSpace(std::io::Error),
+    #[error("not an image Hush can store: only JPEG, PNG, GIF and WebP images are supported")]
+    UnsupportedImage,
+    #[error("the image is larger than {} MB, the most Hush stores per image", crate::image::MAX_IMAGE_BYTES / (1024 * 1024))]
+    ImageTooLarge,
+    #[error("image not found")]
+    ImageNotFound,
+    #[error("could not read the image file: {0}")]
+    ImageFile(std::io::Error),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
 }

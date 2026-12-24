@@ -374,6 +374,35 @@ CREATE TRIGGER notes_fts_update AFTER UPDATE OF title, body ON notes BEGIN
     INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
     INSERT INTO notes_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
 END;
+"#, r#"
+-- Images (#323). The bytes are in a table of their own, so that no query over the
+-- names and sizes reads them. `name_key` is the name in lowercase: names are unique
+-- without regard to case.
+CREATE TABLE images (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    name_key   TEXT NOT NULL UNIQUE,
+    sha256     BLOB NOT NULL UNIQUE,
+    format     TEXT NOT NULL,
+    bytes      INTEGER NOT NULL,
+    width      INTEGER,
+    height     INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE image_data (
+    image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+    data     BLOB NOT NULL
+);
+-- Which note embeds which image name, derived from the body like `links`. It holds
+-- the name and not the image, so a note that names an image before the image exists
+-- counts as referring to it once it does. Unlike the other derived rows these stay
+-- while the note is in the trash: they keep the image until the note is gone for good.
+CREATE TABLE note_images (
+    note_id  INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    name_key TEXT NOT NULL,
+    PRIMARY KEY (note_id, name_key)
+) WITHOUT ROWID;
+CREATE INDEX note_images_name ON note_images(name_key);
 "#];
 
 /// The last migration that recreates the full-text index; [`fill_fts`] refills it. An
@@ -550,6 +579,40 @@ mod tests {
         conn.execute(insert, []).unwrap();
     }
 
+    /// A vault from before images (version 16) keeps its notes and gets the three tables.
+    #[test]
+    fn images_migration_adds_tables_only() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for sql in &MIGRATIONS[..16] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        conn.execute("INSERT INTO notes(id, folder, title, body, created_at, updated_at) VALUES (1, 'a', 'T', '![[a.png]]', 1, 1)", [])
+            .unwrap();
+
+        assert!(migrate(&mut conn, &mut |_| {}).unwrap());
+        let body: String = conn.query_row("SELECT body FROM notes WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(body, "![[a.png]]");
+        for table in ["images", "image_data", "note_images"] {
+            let rows: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        // The bytes go with their image, the rows with their note.
+        conn.execute_batch(
+            "INSERT INTO images(id, name, name_key, sha256, format, bytes, created_at) VALUES (1, 'a.png', 'a.png', x'00', 'png', 1, 1);
+             INSERT INTO image_data VALUES (1, x'00');
+             INSERT INTO note_images VALUES (1, 'a.png');
+             DELETE FROM images;
+             DELETE FROM notes;",
+        )
+        .unwrap();
+        for table in ["image_data", "note_images"] {
+            let rows: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+    }
+
     /// A vault from before case-sensitive tags (version 3) keeps its tags and gains `Jr` next to `jr`.
     #[test]
     fn tag_case_migration_keeps_note_tags() {
@@ -678,7 +741,7 @@ mod tests {
         migrate(&mut conn, &mut |_| {}).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         let body: String = conn.query_row("SELECT body FROM notes WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(body, "body #jr");
         let vectors: i64 = conn.query_row("SELECT count(*) FROM note_embeddings", [], |r| r.get(0)).unwrap();

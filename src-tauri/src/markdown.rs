@@ -12,6 +12,8 @@ use regex::Regex;
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
+use crate::image;
+
 static TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s(,;])#([\p{L}\p{N}_\-/]+)").unwrap());
 static WIKILINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(!?)\[\[([^\[\]\n]+)\]\]").unwrap());
@@ -60,6 +62,9 @@ pub struct Parsed {
     /// Every other frontmatter key, lowercased; list values become one pair per item.
     pub attributes: Vec<(String, String)>,
     pub links: Vec<WikiLink>,
+    /// The images the note embeds (`![[a.png]]`), as [`image::name_key`] writes their
+    /// names, each once. Whether an image of that name exists is not known here.
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,13 +108,24 @@ pub fn parse(body: &str) -> Parsed {
         }
     }
 
+    let mut seen_images = HashSet::new();
     for caps in WIKILINK.captures_iter(content) {
         let whole = caps.get(0).unwrap();
-        // Embeds (`![[...]]`) are out of scope with attachments.
-        if in_ranges(&code, content_start + whole.start()) || !caps[1].is_empty() {
+        if in_ranges(&code, content_start + whole.start()) {
             continue;
         }
         let inner = caps.get(2).unwrap();
+        // An embed (`![[...]]`) is never a link. One that names an image is an image
+        // (#323); any other (a note, a PDF) is text.
+        if !caps[1].is_empty() {
+            if let Some(name) = image::embed_name(inner.as_str()) {
+                let key = image::name_key(name);
+                if seen_images.insert(key.clone()) {
+                    parsed.images.push(key);
+                }
+            }
+            continue;
+        }
         let (target_part, alias) = match inner.as_str().split_once('|') {
             Some((t, a)) => (t, Some(a.trim().to_string())),
             None => (inner.as_str(), None),
