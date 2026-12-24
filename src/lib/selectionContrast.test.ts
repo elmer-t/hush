@@ -35,6 +35,21 @@ describe.each(THEMES)("selected text in the %s theme", (_, selector) => {
   });
 });
 
+// The line under a misspelled word (#319) is not text: 3:1 (WCAG 1.4.11) on what can be behind it.
+// On the current find match it has the match's text colour instead (spellCheck.ts).
+describe.each([
+  ["light", ":root {"],
+  ["dark", ':root[data-theme="dark"]'],
+])("the line under a misspelled word in the %s theme", (_, selector) => {
+  const theme = tokens(selector);
+  it.each(["--bg", "--surface", "--code", "--text-selection", "--mark", "--highlight"])("reaches 3:1 on %s", (name) => {
+    expect(contrast(theme.get("--misspelled")!, theme.get(name)!)).toBeGreaterThanOrEqual(3);
+  });
+  it("has a match's text colour that reaches 3:1 on the current match", () => {
+    expect(contrast(theme.get("--mark-current-text")!, theme.get("--mark-current")!)).toBeGreaterThanOrEqual(3);
+  });
+});
+
 // Outside the editor the selection keeps each text's own colour. Text in an inverse colour
 // (light on a filled element in the light theme, dark in the dark theme) has no contrast on
 // the selection colour, so the rules that use one must keep their text from being selected.

@@ -4,6 +4,7 @@ import { refuseRemoteContent } from "$lib/remoteContent";
 import { highlightDelimiter } from "$lib/highlightMark";
 import { parseSubSuper } from "$lib/subSuper";
 import { parseWikilink } from "$lib/wikilink";
+import { parseImageEmbed } from "$lib/imageEmbed";
 
 // The app shows this renderer's output in one place: the tables and images of the Live editor
 // (`liveBlocksView.ts`). Until #193 it also fed a read-only preview pane; comments here and in
@@ -33,6 +34,26 @@ md.inline.ruler.before("link", "wikilink", (state, silent) => {
     state.push("wikilink_close", "a", -1);
   }
   state.pos = link.to;
+  return true;
+});
+
+/** The attribute that names the stored image an `<img>` shows; it has no `src` (#324). */
+export const IMAGE_EMBED_ATTR = "data-image-embed";
+
+/**
+ * `![[name.png]]` as an `<img>` that carries the name and no source: the Live editor asks
+ * the vault for the bytes (`liveBlocksView.ts`). Read by `parseImageEmbed`, shared with the
+ * Live editor; an embed that is not an image stays text.
+ */
+md.inline.ruler.before("image", "image_embed", (state, silent) => {
+  const embed = parseImageEmbed(state.src, state.pos);
+  if (!embed) return false;
+  if (!silent) {
+    const token = state.push("image_embed", "img", 0);
+    token.attrSet(IMAGE_EMBED_ATTR, embed.name);
+    token.attrSet("alt", embed.name);
+  }
+  state.pos = embed.to;
   return true;
 });
 

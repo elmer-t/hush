@@ -184,6 +184,8 @@ export const inlineHandlers: Record<string, NodeHandler> = {
   Wikilink: wikilink,
   // Images are part 2; until then they, and anything in their alt text, stay source.
   Image: () => false,
+  // An image embed is drawn as a widget (`liveBlocks.ts`); with the cursor in it, it is source.
+  ImageEmbed: () => false,
 };
 
 /**

@@ -23,10 +23,19 @@ log="${TMPDIR:-/tmp}/hush-dev.log"
 # failed twice for code that was fine (#306/#307 retro). Restart it when HEAD moved.
 state="${TMPDIR:-/tmp}/hush-dev.state"
 head="$(git rev-parse HEAD 2>/dev/null)"
+# The same goes for a file under src/ edited since the server started, without a commit:
+# Vite then serves the edited module under a new address to the app, and a check that
+# imports it by its plain path gets a second copy, with its own state. A check that calls
+# a function of the app through such an import then talks to nothing (#322 retro).
 if [ -z "${HUSH_DEV_URL:-}" ] && [ -f "$state" ] && curl -sf -o /dev/null "$url"; then
   read -r started_head pid <"$state"
-  if [ "$started_head" != "$head" ]; then
-    echo "== the dev server was started on ${started_head:0:7}, HEAD is ${head:0:7}: restarting it"
+  edited="$(find src -newer "$state" -type f -print -quit 2>/dev/null)"
+  if [ "$started_head" != "$head" ] || [ -n "$edited" ]; then
+    if [ "$started_head" != "$head" ]; then
+      echo "== the dev server was started on ${started_head:0:7}, HEAD is ${head:0:7}: restarting it"
+    else
+      echo "== $edited changed since the dev server started: restarting it"
+    fi
     kill "$pid" 2>/dev/null
     pkill -f "vite dev --port 1420" 2>/dev/null
     for _ in $(seq 20); do curl -sf -o /dev/null "$url" || break; sleep 0.5; done
@@ -46,9 +55,20 @@ fi
 NODE_PATH="$(npm root -g)"
 export NODE_PATH
 
-node "$check" "$@" && exit 0
+# A check that waits for something that never comes (a promise the page never settles,
+# say) would hang the session: none prints anything until it ends. Five minutes is three
+# times the slowest check.
+limit="${HUSH_CHECK_TIMEOUT:-300}"
+run() {
+  timeout "$limit" node "$check" "$@"
+  local code=$?
+  [ "$code" -eq 124 ] && echo "== $name did not finish within $limit s and was stopped." >&2
+  return "$code"
+}
+
+run "$@" && exit 0
 echo
 echo "== $name failed. Running it once more: Vite may have reloaded the page under it."
-node "$check" "$@" && { echo "== $name passed on the second run."; exit 0; }
+run "$@" && { echo "== $name passed on the second run."; exit 0; }
 echo "== $name failed twice." >&2
 exit 1

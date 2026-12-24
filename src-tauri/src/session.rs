@@ -164,10 +164,13 @@ impl Activity {
 
 impl Session {
     /// Makes `vault` the open vault, locking any vault that was open before. Notes past
-    /// the trash retention period are deleted first. Returns the unlock's generation,
+    /// the trash retention period are deleted first, then the images no note names (#323). Returns the unlock's generation,
     /// for [`Session::with_vault_quiet`].
     pub fn unlock(&self, mut vault: Vault, path: PathBuf) -> Result<u64, SessionError> {
         vault.purge_trash()?;
+        // After the purge: a note it deleted may have been the last to name an image. A
+        // failure here must not keep the vault shut; the next unlock tries again.
+        let _ = vault.remove_unused_images();
         let minutes = match vault.setting(AUTO_LOCK_SETTING)? {
             Some(v) => v.parse().ok().filter(|m| valid_minutes(*m)).unwrap_or(DEFAULT_AUTO_LOCK_MINUTES),
             None => DEFAULT_AUTO_LOCK_MINUTES,
@@ -814,5 +817,38 @@ mod tests {
         vault.backdate_trash(recent, 10_000).unwrap();
         session.unlock(vault, path).unwrap();
         assert_eq!(session.with_vault(|v| v.trashed_notes()).unwrap().len(), 1);
+    }
+
+    /// An image whose last note the purge deletes goes at the same unlock; one that a
+    /// trashed note still names stays; and a locked vault stores and gives nothing.
+    #[test]
+    fn unlock_removes_images_no_note_names() {
+        use crate::image::samples::{GIF, JPEG, PNG};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.hush");
+        let mut vault = Vault::create(&path, PASS).unwrap();
+        for (name, bytes) in [("purged.png", PNG), ("trashed.gif", GIF), ("unused.jpg", JPEG)] {
+            vault.store_image(name, bytes).unwrap();
+        }
+        let purged = vault.create_note("", "Purged", "![[purged.png]]").unwrap();
+        let trashed = vault.create_note("", "Trashed", "![[trashed.gif]]").unwrap();
+        vault.trash_note(purged).unwrap();
+        vault.trash_note(trashed).unwrap();
+        vault.backdate_trash(purged, i64::from(db::DEFAULT_TRASH_DAYS)).unwrap();
+
+        let session = Session::default();
+        session.unlock(vault, path).unwrap();
+        let found = |name: &str| session.with_vault(|v| v.image_bytes(name)).is_ok();
+        assert!(!found("purged.png"));
+        assert!(!found("unused.jpg"));
+        assert!(found("trashed.gif"));
+        session.with_vault(|v| v.restore_note(trashed)).unwrap();
+        assert_eq!(session.with_vault(|v| v.image_bytes("trashed.gif")).unwrap(), GIF);
+
+        session.lock();
+        // `store_image` is what both storing commands end in.
+        assert!(matches!(session.with_vault(|v| v.store_image("a.png", PNG)), Err(SessionError::Locked)));
+        assert!(matches!(session.with_vault(|v| v.image_info("trashed.gif")), Err(SessionError::Locked)));
+        assert!(matches!(session.with_vault(|v| v.image_bytes("trashed.gif")), Err(SessionError::Locked)));
     }
 }

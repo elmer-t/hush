@@ -10,6 +10,7 @@ pub mod about;
 pub mod activity;
 pub mod discover;
 pub mod embeddings;
+pub mod images;
 pub mod import;
 pub mod layout;
 pub mod links;
@@ -19,6 +20,7 @@ pub mod notes;
 pub mod opening;
 pub mod review;
 pub mod search;
+pub mod spelling;
 pub mod tags;
 pub mod themes;
 pub mod training;
@@ -64,6 +66,9 @@ pub enum CommandError {
     /// A custom theme could not be listed, read, kept or made (#256).
     #[error("{0}")]
     Theme(crate::themes::ThemeError),
+    /// A dictionary could not be used (#318). Never names a word.
+    #[error(transparent)]
+    Spelling(#[from] crate::spelling::SpellingError),
     /// Reading the bundled third-party notices.
     #[error("could not read the third-party notices: {0}")]
     Notices(String),
@@ -122,6 +127,10 @@ impl CommandError {
                 D::NotEnoughDiskSpace { .. } => "notEnoughDiskSpace",
                 D::DiskSpace(_) => "diskSpace",
                 D::UpgradeDiskFull => "upgradeDiskFull",
+                D::UnsupportedImage => "unsupportedImage",
+                D::ImageTooLarge => "imageTooLarge",
+                D::ImageNotFound => "imageNotFound",
+                D::ImageFile(_) => "imageFile",
                 D::Sql(_) => "database",
             },
             Self::Config(_) => "config",
@@ -132,6 +141,7 @@ impl CommandError {
             Self::ModelUnavailable(_) => "modelUnavailable",
             Self::ModelFiles(_) => "modelFiles",
             Self::Theme(_) => "theme",
+            Self::Spelling(_) => "spelling",
             Self::Notices(_) => "notices",
         }
     }
@@ -169,6 +179,7 @@ mod tests {
             CommandError::ModelFiles(_) => 7,
             CommandError::Notices(_) => 8,
             CommandError::Theme(_) => 9,
+            CommandError::Spelling(_) => 10,
         }
     }
 
@@ -185,6 +196,7 @@ mod tests {
             (CommandError::ModelFiles("m".into()), "modelFiles"),
             (CommandError::Notices("m".into()), "notices"),
             (crate::themes::ThemeError::BadName("x".into()).into(), "theme"),
+            (crate::spelling::SpellingError::Missing("nl.dic").into(), "spelling"),
         ]
     }
 
@@ -234,7 +246,11 @@ mod tests {
             D::NotEnoughDiskSpace { .. } => 20,
             D::DiskSpace(_) => 21,
             D::UpgradeDiskFull => 22,
-            D::Sql(_) => 23,
+            D::UnsupportedImage => 23,
+            D::ImageTooLarge => 24,
+            D::ImageNotFound => 25,
+            D::ImageFile(_) => 26,
+            D::Sql(_) => 27,
         }
     }
 
@@ -265,6 +281,10 @@ mod tests {
             (D::NotEnoughDiskSpace { needed: 2, available: 1 }, "notEnoughDiskSpace"),
             (D::DiskSpace(io()), "diskSpace"),
             (D::UpgradeDiskFull, "upgradeDiskFull"),
+            (D::UnsupportedImage, "unsupportedImage"),
+            (D::ImageTooLarge, "imageTooLarge"),
+            (D::ImageNotFound, "imageNotFound"),
+            (D::ImageFile(io()), "imageFile"),
             (D::Sql(rusqlite::Error::InvalidQuery), "database"),
         ]
     }
@@ -326,6 +346,7 @@ mod tests {
         ("opening", include_str!("opening.rs")),
         ("review", include_str!("review.rs")),
         ("search", include_str!("search.rs")),
+        ("spelling", include_str!("spelling.rs")),
         ("tags", include_str!("tags.rs")),
         ("training", include_str!("training.rs")),
         ("vault", include_str!("vault.rs")),

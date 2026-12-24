@@ -201,8 +201,9 @@ export type LiveBlock = {
 const LEAF_BLOCKS = new Set(["FencedCode", "CodeBlock", "HTMLBlock", "CommentBlock", "ProcessingInstructionBlock", "InlineCode", "LinkReference"]);
 
 /**
- * Every table at the top level and every `![alt](src)` image in the note, outside the
- * frontmatter. Tables in lists or quotes, reference images and `![[embeds]]` stay text.
+ * Every table at the top level and every image in the note, outside the frontmatter:
+ * `![alt](src)` and an embed of a stored image, `![[name.png]]` (#324). Tables in lists or
+ * quotes, reference images and embeds that are not images stay text.
  */
 export function findBlocks(state: EditorState): LiveBlock[] {
   const out: LiveBlock[] = [];
@@ -219,8 +220,8 @@ export function findBlocks(state: EditorState): LiveBlock[] {
         if (top) out.push({ kind: "table", from: doc.lineAt(ref.from).from, to: doc.lineAt(ref.to).to, block: true });
         return false;
       }
-      if (name === "Image") {
-        if (!ref.node.getChild("URL")) return false;
+      if (name === "Image" || name === "ImageEmbed") {
+        if (name === "Image" && !ref.node.getChild("URL")) return false;
         const first = doc.lineAt(ref.from);
         const last = doc.lineAt(ref.to);
         const alone =

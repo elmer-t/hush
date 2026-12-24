@@ -2,6 +2,7 @@
   // Stroke icons on a 24px grid; each entry is the SVG's inner markup.
   const ICONS = {
     plus: '<path d="M12 5v14M5 12h14"/>',
+    image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/>',
     import: '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>',
     sliders:
       '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',

@@ -53,7 +53,11 @@ ln -sf "libonnxruntime.so.$ORT_VERSION" "$ORT_DIR/libonnxruntime.so.1"
 ls -l "$ORT_DIR"
 
 step "Environment file"
+# Without debug info: with it, target/debug grew to 54 GB and filled the disk (#318).
+# Incremental files only help repeated builds of one binary, and are large too.
 cat > "$CACHE/env" <<EOF
+export CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_INCREMENTAL=0
 export ORT_LIB_LOCATION="$ORT_DIR"
 export ORT_PREFER_DYNAMIC_LINK=1
 export LD_LIBRARY_PATH="$ORT_DIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"

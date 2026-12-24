@@ -42,6 +42,8 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 half = { version = "2.1", default-features = false }
 tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
 sha2 = "0.10"
+# Spell checking with Hunspell dictionaries (#318). Pinned: its author calls it alpha.
+spellbook = "=0.4.2"
 # The only HTTP client: downloads an optional model when the user clicks Download, to the
 # descriptor's pinned URL (see docs/decisions.md, Optional models). Nothing else uses it.
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
