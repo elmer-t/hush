@@ -304,6 +304,9 @@ export type Compacted = { beforeBytes: number; afterBytes: number; millis: numbe
 /** The shape of every command error (see `CommandError` in commands/mod.rs). */
 export type ApiError = { kind: string; message: string };
 
+/** A language Hush has a spelling dictionary for (#318). */
+export type SpellLanguage = { id: string; name: string };
+
 export const LOCKED_EVENT = "vault-locked";
 /** A step of opening the vault as it starts (#307). */
 export const VAULT_OPENING_EVENT = "vault-opening";
@@ -327,6 +330,9 @@ export const api = {
   vaultIcon: () => invoke<VaultIcon | null>("vault_icon"),
   /** Sets the open vault's icon; null removes it. */
   setVaultIcon: (icon: VaultIcon | null) => invoke<void>("set_vault_icon", { icon }),
+  spellLanguages: () => invoke<SpellLanguage[]>("spell_languages"),
+  /** The ones among `words` that none of the languages (by id) knows. */
+  checkWords: (words: string[], languages: string[]) => invoke<string[]>("check_words", { words, languages }),
   touch: () => invoke<void>("touch"),
   exitApp: (frontend: FrontendTimings) => invoke<void>("exit_app", { frontend }),
   autoLockMinutes: () => invoke<number>("auto_lock_minutes"),

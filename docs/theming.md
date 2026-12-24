@@ -179,6 +179,7 @@ All in `:root` in `src/app.css`. A colour token may hold any CSS colour (`#rgb`,
 | `--mark-current-text` | Text of the current match |
 | `--highlight` | `==highlighted==` text in a note |
 | `--highlight-text` | Its text |
+| `--misspelled` | The wavy line under a misspelled word. On the current find match the line has `--mark-current-text` |
 | `--callout-blue` | Info-type callouts |
 | `--callout-purple` | Example-type callouts |
 

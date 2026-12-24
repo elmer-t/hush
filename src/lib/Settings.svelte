@@ -22,6 +22,7 @@
   import { notePositions } from "$lib/notePositions";
   import PassphraseStrength from "$lib/PassphraseStrength.svelte";
   import { weakPassphraseQuestion } from "$lib/passphrase";
+  import { spelling } from "$lib/spelling.svelte";
   import TagSettings from "$lib/TagSettings.svelte";
   import VaultIconPicker from "$lib/VaultIconPicker.svelte";
   import { setThemePreference, themePreference, type ThemePreference } from "$lib/theme";
@@ -269,6 +270,7 @@
     void loadSpace();
     api.indexAllCores().then((on) => (allCores = on), () => {});
     void loadThemes();
+    void spelling.load();
     api.memorySecurity().then((m) => ((memory = m), (wipeMemory = m.on)), () => {});
     api.gpuStatus().then((s) => ((gpu = s), (useGpu = s.enabled)), () => {});
     api.restorePosition().then((on) => (restorePosition = on), () => {});
@@ -541,6 +543,29 @@
           {#if themeStatus}<p class="muted" role="status">{themeStatus}</p>{/if}
           {#if themeError}<p class="error" role="alert">{themeError}</p>{/if}
         </div>
+      </div>
+
+      <div class="card" data-spelling>
+        <h3>Spelling</h3>
+        <label class="check">
+          <input type="checkbox" bind:checked={() => spelling.on, (on) => spelling.setOn(on)} />
+          Check spelling
+        </label>
+        {#each spelling.languages as language (language.id)}
+          <label class="check sub">
+            <input
+              type="checkbox"
+              disabled={!spelling.on}
+              bind:checked={() => spelling.uses(language.id), (on) => spelling.setLanguage(language.id, on)}
+            />
+            {language.name}
+          </label>
+        {/each}
+        <p class="muted">
+          Underlines misspelled words in the note. A word is right when one of the languages knows it. Checked on this
+          computer; the choice is stored on this device, not in the vault.
+        </p>
+        {#if spelling.error}<p class="error" role="alert">{spelling.error}</p>{/if}
       </div>
 
       <form class="card" onsubmit={saveAuthor}>
@@ -960,6 +985,10 @@
     gap: 10px;
     font-size: var(--fs-md);
     color: var(--text);
+  }
+
+  .check.sub {
+    padding-left: 24px;
   }
 
   p {

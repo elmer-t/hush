@@ -102,9 +102,14 @@ export const KEYS = {
   graph: "hush.graph.display",
   /** System, Light or Dark (#173); see `theme.ts`. */
   theme: "hush.theme",
+  /** Whether spelling is checked, and the languages turned off (#319); see `spelling.svelte.ts`. */
+  spelling: "hush.spelling.on",
+  spellingLanguagesOff: "hush.spelling.languagesOff",
 } as const;
 
 export const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+
+export const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
 
 export const oneOf =
   <T extends string>(...values: T[]) =>
