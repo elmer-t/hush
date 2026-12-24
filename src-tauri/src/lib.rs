@@ -16,6 +16,7 @@ pub mod safe_mode;
 pub mod theme_files;
 pub mod themes;
 pub mod session;
+pub mod spelling;
 
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use crate::commands::vault::{ClosingTimings, FrontendLockTimings, report_lock_st
 use crate::config::Config;
 use crate::embed::models::ModelDirs;
 use crate::session::{LockReason, Session};
+use crate::spelling::Spelling;
 
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long the frontend gets to save pending edits before the app exits anyway.
@@ -82,6 +84,7 @@ pub fn run() {
                 bundled: app.path().resource_dir()?.join("models"),
                 user: app.path().app_local_data_dir()?.join("models"),
             };
+            app.manage(Spelling::new(app.path().resource_dir()?.join("dictionaries")));
             app.manage(Indexer::new(app.handle().clone(), dirs, all_cores, gpu_off));
             commands::activity::start_emitter(app.handle());
 
@@ -136,6 +139,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::about::third_party_notices,
             commands::locale::os_locale,
+            commands::spelling::spell_languages,
+            commands::spelling::check_words,
+            commands::spelling::suggest_words,
             commands::window::window_ready,
             commands::window::set_window_scheme,
             commands::vault::recent_vaults,

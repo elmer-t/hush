@@ -63,6 +63,18 @@ The WebView2 loader, from the Rust crate webview2-com-sys {{lock webview2-com-sy
 
 IBM Plex Sans {{npm @fontsource/ibm-plex-sans}}, IBM Plex Mono {{npm @fontsource/ibm-plex-mono}} (both copyright IBM Corp.) and Source Serif 4 {{npm @fontsource-variable/source-serif-4}} (Adobe), bundled through the Fontsource npm packages. All three are under the SIL Open Font License 1.1; the full licence text for each is in the npm section below, under the `@fontsource` packages.
 
+### Spelling dictionaries
+
+Hunspell dictionaries for the spell checker, shipped with Hush as resources, unchanged from the npm packages named here.
+
+- **Dutch**: OpenTaal, from `dictionary-nl` 2.0.0. Of the two licences it offers, Hush uses the BSD 3-Clause licence:
+
+{{text repo:src-tauri/dictionaries/nl.LICENSE.txt}}
+
+- **English (US)**: SCOWL's en_US, from `dictionary-en` 4.0.0:
+
+{{text repo:src-tauri/dictionaries/en-US.LICENSE.txt}}
+
 ### Embedding models
 
 - **bge-small-en-v1.5** (BAAI), the int8 ONNX export by Xenova. Shipped with Hush as a resource. MIT licence:

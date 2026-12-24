@@ -19,6 +19,7 @@ pub mod notes;
 pub mod opening;
 pub mod review;
 pub mod search;
+pub mod spelling;
 pub mod tags;
 pub mod themes;
 pub mod training;
@@ -64,6 +65,9 @@ pub enum CommandError {
     /// A custom theme could not be listed, read, kept or made (#256).
     #[error("{0}")]
     Theme(crate::themes::ThemeError),
+    /// A dictionary could not be used (#318). Never names a word.
+    #[error(transparent)]
+    Spelling(#[from] crate::spelling::SpellingError),
     /// Reading the bundled third-party notices.
     #[error("could not read the third-party notices: {0}")]
     Notices(String),
@@ -132,6 +136,7 @@ impl CommandError {
             Self::ModelUnavailable(_) => "modelUnavailable",
             Self::ModelFiles(_) => "modelFiles",
             Self::Theme(_) => "theme",
+            Self::Spelling(_) => "spelling",
             Self::Notices(_) => "notices",
         }
     }
@@ -169,6 +174,7 @@ mod tests {
             CommandError::ModelFiles(_) => 7,
             CommandError::Notices(_) => 8,
             CommandError::Theme(_) => 9,
+            CommandError::Spelling(_) => 10,
         }
     }
 
@@ -185,6 +191,7 @@ mod tests {
             (CommandError::ModelFiles("m".into()), "modelFiles"),
             (CommandError::Notices("m".into()), "notices"),
             (crate::themes::ThemeError::BadName("x".into()).into(), "theme"),
+            (crate::spelling::SpellingError::Missing("nl.dic").into(), "spelling"),
         ]
     }
 
@@ -326,6 +333,7 @@ mod tests {
         ("opening", include_str!("opening.rs")),
         ("review", include_str!("review.rs")),
         ("search", include_str!("search.rs")),
+        ("spelling", include_str!("spelling.rs")),
         ("tags", include_str!("tags.rs")),
         ("training", include_str!("training.rs")),
         ("vault", include_str!("vault.rs")),

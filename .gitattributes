@@ -4,3 +4,5 @@
 *.icns binary
 # Import fixtures must keep their exact bytes (CRLF, Latin-1, BOM).
 src-tauri/tests/fixtures/** -text
+# The checker compares these with pinned SHA-256 sums: no line ending conversion.
+src-tauri/dictionaries/** -text
