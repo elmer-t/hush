@@ -17,6 +17,7 @@ import { liveMermaid } from "$lib/liveMermaid";
 import { highlightMarkdown } from "$lib/highlightMark";
 import { subSuperMarkdown } from "$lib/subSuper";
 import { wikilinkMarkdown } from "$lib/wikilink";
+import { imageEmbedMarkdown } from "$lib/imageEmbed";
 
 /**
  * The Live editor (#134): the note's markdown, formatted in place by decorations over the
@@ -26,7 +27,7 @@ import { wikilinkMarkdown } from "$lib/wikilink";
 
 /** Markdown with GFM, `[[wikilinks]]`, `==highlights==`, `~sub~` and `^sup^`, as the preview reads it; code in fences in its own language (#180). */
 export function liveLanguage(): Extension {
-  return markdown({ base: markdownLanguage, extensions: [wikilinkMarkdown, highlightMarkdown, subSuperMarkdown], codeLanguages: codeLanguage });
+  return markdown({ base: markdownLanguage, extensions: [wikilinkMarkdown, imageEmbedMarkdown, highlightMarkdown, subSuperMarkdown], codeLanguages: codeLanguage });
 }
 
 const HIDE = Decoration.replace({});

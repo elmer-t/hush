@@ -1,12 +1,14 @@
 // Typed wrappers around the Rust commands. The backend owns all vault access.
-import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { startup, type ShownTimings } from "$lib/startup";
 import type { FrontendTimings } from "$lib/closing.svelte";
 import type { FolderSize } from "$lib/folderTree";
 import type { NotePosition } from "$lib/notePositions";
+import type { ImageInfo } from "$lib/noteImages";
 
 /** Every command goes through the startup gate (#307): see `$lib/startup`. */
-const invoke = <T>(cmd: string, args?: InvokeArgs): Promise<T> => startup.run(cmd, () => tauriInvoke<T>(cmd, args));
+const invoke = <T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> =>
+  startup.run(cmd, () => tauriInvoke<T>(cmd, args, options));
 
 /** A vault's icon: IDs from `$lib/vaultIcons`. Stored in the vault only, so it exists only while unlocked. */
 export type VaultIcon = { icon: string; color: string };
@@ -305,6 +307,11 @@ export type Compacted = { beforeBytes: number; afterBytes: number; millis: numbe
 export type ApiError = { kind: string; message: string };
 
 export const LOCKED_EVENT = "vault-locked";
+
+/** The header that carries the wanted name of a raw image body (`commands/images.rs`). */
+export const IMAGE_NAME_HEADER = "x-image-name";
+/** What storing an image answers: the name to write in the embed. */
+export type StoredImage = { name: string };
 /** A step of opening the vault as it starts (#307). */
 export const VAULT_OPENING_EVENT = "vault-opening";
 export type OpenStep = "passphrase" | "schema" | "trash" | "starting";
@@ -328,6 +335,18 @@ export const api = {
   /** Sets the open vault's icon; null removes it. */
   setVaultIcon: (icon: VaultIcon | null) => invoke<void>("set_vault_icon", { icon }),
   touch: () => invoke<void>("touch"),
+  /** Format and size of the image an embed of `name` shows (#323). Fails with `imageNotFound`. */
+  imageInfo: (name: string) => invoke<ImageInfo>("image_info", { name }),
+  /** The image's bytes as stored, sent raw. */
+  readImage: (name: string) => invoke<ArrayBuffer>("read_image", { name }),
+  /**
+   * Stores pasted or dropped image bytes, sent raw, and answers with the name to embed:
+   * `wanted` cleaned, numbered when taken, or the name the same bytes already have.
+   */
+  storeImage: (bytes: Uint8Array, wanted: string) =>
+    invoke<StoredImage>("store_image", bytes, { headers: { [IMAGE_NAME_HEADER]: encodeURIComponent(wanted) } }),
+  /** Stores the image file at `path`, read by the backend, under its file name. */
+  storeImageFile: (path: string) => invoke<StoredImage>("store_image_file", { path }),
   exitApp: (frontend: FrontendTimings) => invoke<void>("exit_app", { frontend }),
   autoLockMinutes: () => invoke<number>("auto_lock_minutes"),
   setAutoLockMinutes: (minutes: number) => invoke<void>("set_auto_lock_minutes", { minutes }),
