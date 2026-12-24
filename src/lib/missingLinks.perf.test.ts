@@ -13,6 +13,7 @@ import { parsed } from "$lib/testing/parsed";
 // without. The call to the vault is not in here: it runs after a pause, off the keystroke.
 
 const LINKS = 1000;
+// One paragraph per link, as notes have them: one paragraph of 1,000 lines is parsed again as a whole on each keystroke.
 const lines = Array.from({ length: LINKS }, (_, i) => `Line ${i} with **bold** and a link to [[Note ${i}|note ${i}]] in it.`);
 const missing = new Set(Array.from({ length: LINKS }, (_, i) => `Note ${i}`).filter((_, i) => i % 3 === 0));
 
@@ -28,14 +29,14 @@ function visible(state: EditorState) {
 
 function open(extensions: Extension[]) {
   const start = performance.now();
-  let state = parsed(EditorState.create({ doc: lines.join("\n"), extensions: [liveLanguage(), ...extensions] }));
+  let state = parsed(EditorState.create({ doc: lines.join("\n\n"), extensions: [liveLanguage(), ...extensions] }));
   if (extensions.length) state = state.update({ effects: setMissingLinks.of(missing) }).state;
   buildLive(state, visible(state));
   return { state, took: performance.now() - start };
 }
 
 function typing(state: EditorState) {
-  state = state.update({ selection: { anchor: state.doc.line(LINKS / 2).to } }).state;
+  state = state.update({ selection: { anchor: state.doc.line(LINKS).to } }).state;
   const times: number[] = [];
   for (let i = 0; i < 50; i++) {
     const start = performance.now();
