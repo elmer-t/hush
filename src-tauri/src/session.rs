@@ -168,8 +168,9 @@ impl Session {
     /// for [`Session::with_vault_quiet`].
     pub fn unlock(&self, mut vault: Vault, path: PathBuf) -> Result<u64, SessionError> {
         vault.purge_trash()?;
-        // After the purge: a note it deleted may have been the last to name an image.
-        vault.remove_unused_images()?;
+        // After the purge: a note it deleted may have been the last to name an image. A
+        // failure here must not keep the vault shut; the next unlock tries again.
+        let _ = vault.remove_unused_images();
         let minutes = match vault.setting(AUTO_LOCK_SETTING)? {
             Some(v) => v.parse().ok().filter(|m| valid_minutes(*m)).unwrap_or(DEFAULT_AUTO_LOCK_MINUTES),
             None => DEFAULT_AUTO_LOCK_MINUTES,
@@ -845,6 +846,7 @@ mod tests {
         assert_eq!(session.with_vault(|v| v.image_bytes("trashed.gif")).unwrap(), GIF);
 
         session.lock();
+        // `store_image` is what both storing commands end in.
         assert!(matches!(session.with_vault(|v| v.store_image("a.png", PNG)), Err(SessionError::Locked)));
         assert!(matches!(session.with_vault(|v| v.image_info("trashed.gif")), Err(SessionError::Locked)));
         assert!(matches!(session.with_vault(|v| v.image_bytes("trashed.gif")), Err(SessionError::Locked)));

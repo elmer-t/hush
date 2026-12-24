@@ -65,6 +65,9 @@ describe("what is an image to insert (#325)", () => {
     expect(isImagePaste({ text: "a cell", files: [image] })).toBe(false);
     expect(isImagePaste({ text: "", files: [] })).toBe(false);
     expect(isImagePaste({ text: "", files: [file("report.pdf", "application/pdf")] })).toBe(false);
+    // A picture Hush does not store is still an image paste: the user is told why.
+    expect(isImagePaste({ text: "", files: [file("image.bmp", "image/bmp")] })).toBe(true);
+    expect(sieve([file("image.bmp", "image/bmp")]).refused).toEqual([{ name: "image.bmp", reason: NOT_AN_IMAGE }]);
   });
 
   it("names everything that was not inserted in one message", () => {
@@ -104,7 +107,18 @@ describe("where the embed goes (#325)", () => {
     state = state.update({ changes: { from: 0, insert: ">> " } }).state;
     const done = state.update(finishInsertion(state, id, ["a.png"])).state;
     expect(done.doc.toString()).toBe(">> one ![[a.png]]typed two");
-    expect(done.selection.main.head).toBe(">> one ![[a.png]]".length);
+  });
+
+  it("moves the cursor after the embed only when it still waits at the place", () => {
+    const start = EditorState.create({ doc: "one two", selection: { anchor: 4 }, extensions: [history(), imageInsertion(hooks)] });
+    const { id, spec } = trackInsertion(4, 4);
+    const waiting = start.update(spec).state;
+    expect(waiting.update(finishInsertion(waiting, id, ["a.png"])).state.selection.main.head).toBe("one ![[a.png]]".length);
+    // The user went on typing: the cursor stays after what was typed.
+    const typed = waiting.update({ changes: { from: 4, insert: "abc" }, selection: { anchor: 7 } }).state;
+    const done = typed.update(finishInsertion(typed, id, ["a.png"])).state;
+    expect(done.doc.toString()).toBe("one ![[a.png]]abctwo");
+    expect(done.selection.main.head).toBe("one ![[a.png]]abc".length);
   });
 
   it("replaces the selection a paste started on, as far as it is still there", () => {

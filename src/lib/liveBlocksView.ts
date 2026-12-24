@@ -185,8 +185,10 @@ class BlockWidget extends WidgetType {
   ) {
     super();
   }
+  /** When it was made, in images stored: one made before the last may say "not found" wrongly. */
+  readonly epoch = vaultImages.epoch;
   eq(other: BlockWidget) {
-    return other.kind === this.kind && other.source === this.source && other.block === this.block;
+    return other.kind === this.kind && other.source === this.source && other.block === this.block && other.epoch === this.epoch;
   }
   /**
    * A guess for a block not yet drawn: a table's header and rows at about 37px each, and a

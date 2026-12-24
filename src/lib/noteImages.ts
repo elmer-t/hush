@@ -37,15 +37,19 @@ export type Known = LoadedImage | "missing" | undefined;
 /** About 100 MB of `data:` URLs (a JavaScript string takes two bytes a character). */
 export const CACHE_LIMIT_CHARS = 50_000_000;
 
-/** `bytes` as a `data:` URL of `format`, through an in-memory Blob. */
-async function dataUrl(bytes: ArrayBuffer, format: ImageFormat): Promise<string> {
-  const reader = new FileReader();
-  const done = new Promise<string>((resolve, reject) => {
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-  });
-  reader.readAsDataURL(new Blob([bytes], { type: `image/${format}` }));
-  return done;
+/**
+ * `bytes` as a `data:` URL of `format`. Encoded here, a piece at a time, and not through a
+ * `Blob` and a `FileReader`: the browser may move blob data to disk when memory fills.
+ */
+export function dataUrl(bytes: ArrayBuffer, format: ImageFormat): string {
+  const view = new Uint8Array(bytes);
+  // A multiple of three bytes per piece, so the pieces' base64 joins without padding between.
+  const PIECE = 3 * 8192;
+  let base64 = "";
+  for (let at = 0; at < view.length; at += PIECE) {
+    base64 += btoa(String.fromCharCode(...view.subarray(at, at + PIECE)));
+  }
+  return `data:image/${format};base64,${base64}`;
 }
 
 export class NoteImages {
@@ -53,13 +57,17 @@ export class NoteImages {
   private loaded = new Map<string, LoadedImage>();
   private missing = new Set<string>();
   private pending = new Map<string, Promise<LoadedImage | null>>();
+  /** The size of each image being asked for, known before its bytes. */
+  private infos = new Map<string, Promise<ImageInfo | null>>();
+  /** Counts the images stored: a widget drawn before the last one may show "not found" wrongly. */
+  epoch = 0;
   private chars = 0;
   /** The height each image was last drawn at, so one not drawn yet gets a good guess. */
   private heights = new Map<string, number>();
 
   constructor(
     private source: ImageSource,
-    private toUrl: (bytes: ArrayBuffer, format: ImageFormat) => Promise<string> = dataUrl,
+    private toUrl: (bytes: ArrayBuffer, format: ImageFormat) => string = dataUrl,
     private limit = CACHE_LIMIT_CHARS,
   ) {}
 
@@ -93,18 +101,23 @@ export class NoteImages {
     return request;
   }
 
-  private infos = new Map<string, Promise<ImageInfo | null>>();
-
   private async fetch(key: string, name: string): Promise<LoadedImage | null> {
-    const info = this.source.info(name).catch(() => null);
+    const epoch = this.epoch;
+    let notFound = false;
+    const info = this.source.info(name).catch((e) => {
+      notFound = (e as { kind?: string } | null)?.kind === "imageNotFound";
+      return null;
+    });
     this.infos.set(key, info);
     try {
       const found = await info;
       if (!found) {
-        this.missing.add(key);
+        // Remembered only when the vault said so, and no image was stored since the
+        // question: a locked vault or another failure is asked again next time.
+        if (notFound && epoch === this.epoch) this.missing.add(key);
         return null;
       }
-      const url = await this.toUrl(await this.source.bytes(name), found.format);
+      const url = this.toUrl(await this.source.bytes(name), found.format);
       const image = { info: found, url };
       this.keep(key, image);
       return image;
@@ -129,6 +142,7 @@ export class NoteImages {
   /** An image was stored under `name`: an embed that found none must ask again. */
   stored(name: string) {
     this.missing.delete(nameKey(name));
+    this.epoch++;
   }
 
   drawnHeight(name: string): number | undefined {

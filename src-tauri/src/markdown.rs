@@ -62,8 +62,9 @@ pub struct Parsed {
     /// Every other frontmatter key, lowercased; list values become one pair per item.
     pub attributes: Vec<(String, String)>,
     pub links: Vec<WikiLink>,
-    /// The images the note embeds (`![[a.png]]`), as [`image::name_key`] writes their
-    /// names, each once. Whether an image of that name exists is not known here.
+    /// The images the note names in an embed (`![[a.png]]`), as [`image::name_key`] writes
+    /// their names, each once: anywhere in the body, code and frontmatter included.
+    /// Whether an image of that name exists is not known here.
     pub images: Vec<String>,
 }
 
@@ -108,24 +109,31 @@ pub fn parse(body: &str) -> Parsed {
         }
     }
 
+    // Images are read before code is set apart, on purpose: what this list names is kept
+    // (#323), and the Live editor decides for itself what is code. Where the two disagree
+    // (a fence this parser closes and the editor does not) an image the note still shows
+    // would be removed. An embed in code or in the frontmatter keeps an image it does not
+    // show, which costs nothing.
     let mut seen_images = HashSet::new();
+    for caps in WIKILINK.captures_iter(body) {
+        if caps[1].is_empty() {
+            continue;
+        }
+        if let Some(name) = image::embed_name(&caps[2]) {
+            let key = image::name_key(name);
+            if seen_images.insert(key.clone()) {
+                parsed.images.push(key);
+            }
+        }
+    }
+
     for caps in WIKILINK.captures_iter(content) {
         let whole = caps.get(0).unwrap();
-        if in_ranges(&code, content_start + whole.start()) {
+        // An embed (`![[...]]`) is never a link: an image (above) or text.
+        if in_ranges(&code, content_start + whole.start()) || !caps[1].is_empty() {
             continue;
         }
         let inner = caps.get(2).unwrap();
-        // An embed (`![[...]]`) is never a link. One that names an image is an image
-        // (#323); any other (a note, a PDF) is text.
-        if !caps[1].is_empty() {
-            if let Some(name) = image::embed_name(inner.as_str()) {
-                let key = image::name_key(name);
-                if seen_images.insert(key.clone()) {
-                    parsed.images.push(key);
-                }
-            }
-            continue;
-        }
         let (target_part, alias) = match inner.as_str().split_once('|') {
             Some((t, a)) => (t, Some(a.trim().to_string())),
             None => (inner.as_str(), None),

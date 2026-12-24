@@ -1,5 +1,6 @@
 import { StateEffect, StateField, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { IMAGE_EXTENSIONS } from "$lib/imageEmbed";
 
 /**
  * Getting images into a note (#325): pasting, dropping a file on the editor and choosing a
@@ -12,11 +13,7 @@ import { EditorView } from "@codemirror/view";
 /** The most the backend stores per image (`image::MAX_IMAGE_BYTES`). */
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
-const EXTENSIONS = ["jpg", "jpeg", "png", "gif", "webp"];
 const TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
-
-/** The extensions the file dialog offers. */
-export const IMAGE_EXTENSIONS: readonly string[] = EXTENSIONS;
 
 /** A file as far as this module looks at it: a `File`, or a stand-in in a test. */
 export type FileLike = { name: string; type: string; size: number };
@@ -43,7 +40,7 @@ export function pastedName(now: Date, type = "image/png"): string {
 export function mayBeImage(file: FileLike): boolean {
   if (file.type) return TYPES.includes(file.type.toLowerCase());
   const dot = file.name.lastIndexOf(".");
-  return dot >= 0 && EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
+  return dot >= 0 && IMAGE_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
 }
 
 /** `files` split into those to store and those refused without reading them. */
@@ -62,11 +59,12 @@ export function sieve<F extends FileLike>(files: readonly F[]): { images: F[]; r
 export type Clipboard = { text: string; files: readonly FileLike[] };
 
 /**
- * Whether a paste is an image paste: it holds a file that may be an image and no text.
- * A copy from Word or Excel holds text and a picture of it; the text is what is pasted.
+ * Whether a paste is an image paste: it holds a picture and no text. A copy from Word or
+ * Excel holds text and a picture of it; the text is what is pasted. A picture of a format
+ * Hush does not store (a BMP, a TIFF) counts too, so that the user is told why nothing came.
  */
 export function isImagePaste(clipboard: Clipboard): boolean {
-  return clipboard.text === "" && clipboard.files.some(mayBeImage);
+  return clipboard.text === "" && clipboard.files.some((f) => f.type.toLowerCase().startsWith("image/") || mayBeImage(f));
 }
 
 /**
@@ -144,8 +142,9 @@ export function trackInsertion(from: number, to: number): { id: number; spec: Tr
 }
 
 /**
- * The change that ends insertion `id`: `names` embedded at its place, as one undo step
- * with the cursor after it. With no names it only forgets the place.
+ * The change that ends insertion `id`: `names` embedded at its place, as one undo step.
+ * The cursor goes after the embed if it is still at that place; a user who went on typing
+ * or moved away keeps the cursor where it is. With no names it only forgets the place.
  */
 export function finishInsertion(state: EditorState, id: number, names: readonly string[]): TransactionSpec {
   const place = state.field(pendingField).find((p) => p.id === id);
@@ -154,13 +153,11 @@ export function finishInsertion(state: EditorState, id: number, names: readonly 
   const line = state.doc.lineAt(place.from);
   const end = state.doc.lineAt(place.to);
   const insert = embedText(names, state.sliceDoc(line.from, place.from), state.sliceDoc(place.to, end.to));
-  return {
-    changes: { from: place.from, to: place.to, insert },
-    selection: { anchor: place.from + insert.length },
-    effects,
-    userEvent: "input.paste",
-    scrollIntoView: true,
-  };
+  const changes = { from: place.from, to: place.to, insert };
+  const { from, to } = state.selection.main;
+  const waiting = state.selection.ranges.length === 1 && from === place.from && to === place.to;
+  if (!waiting) return { changes, effects, userEvent: "input.paste" };
+  return { changes, selection: { anchor: place.from + insert.length }, effects, userEvent: "input.paste", scrollIntoView: true };
 }
 
 /** An image to store: what to call it in a message, and how to store it. */

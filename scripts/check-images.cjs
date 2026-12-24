@@ -294,12 +294,25 @@ async function inserted(browser, scheme) {
   await ctx.close();
 }
 
+/** An embed that found no image shows the picture once an image is stored under its name. */
+async function foundLater(browser, scheme) {
+  const { ctx, page, errors } = await mounted(browser, scheme, "Top\n\n![[later.png]]\n\nend");
+  check(`${scheme}: not found at first`, (await page.locator("#live .cm-live-image-missing").count()) === 1);
+  await give(page, "drop", [png("later.png", 21)], "", "end");
+  await page.waitForFunction(() => [...document.querySelectorAll("#live img[data-image-embed]")].filter((i) => i.naturalWidth > 0).length === 2, null, { timeout: 5000 }).catch(() => {});
+  const images = await drawn(page);
+  check(`${scheme}: storing an image under that name shows it in the embed that was there`, images.length === 2 && images.every((i) => i.name === "later.png" && i.data) && (await page.locator("#live .cm-live-image-missing").count()) === 0, JSON.stringify(images));
+  check(`${scheme}: no errors`, errors.length === 0, errors.join("; "));
+  await ctx.close();
+}
+
 async function main() {
   const browser = await chromium.launch();
   for (const scheme of ["light", "dark"]) {
     await shown(browser, scheme);
     await manyAndTall(browser, scheme);
     await inserted(browser, scheme);
+    await foundLater(browser, scheme);
   }
   await browser.close();
   if (failed) {

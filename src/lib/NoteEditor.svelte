@@ -7,7 +7,7 @@
   import { findPattern, formatCount, type FindSpec } from "$lib/find";
   import Icon from "$lib/Icon.svelte";
   import type { EditorMode } from "$lib/layout";
-  import { IMAGE_EXTENSIONS } from "$lib/imageInsert";
+  import { IMAGE_EXTENSIONS } from "$lib/imageEmbed";
   import { normalizeFolder } from "$lib/markdown";
   import MarkdownEditor from "$lib/MarkdownEditor.svelte";
   import { notePositions, samePosition, startPosition, type NotePosition } from "$lib/notePositions";

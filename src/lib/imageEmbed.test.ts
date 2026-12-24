@@ -23,6 +23,12 @@ const NAMES: [string, string | null][] = [
   ["dir/a.png|300", "a.png"],
   ["dir\\sub/a.png", "a.png"],
   [" a.png ", "a.png"],
+  ["\u00a0a.png\u3000", "a.png"],
+  ["\ufeffa.png\u0085", "a.png"],
+  ["\ta.png\u2028", "a.png"],
+  ["a.png\\|300", "a.png"],
+  ["dir/a.png\\|300", "a.png"],
+  ["a b.c.png", "a b.c.png"],
   ["Note", null],
   ["file.pdf", null],
   ["drawing.svg", null],
@@ -63,6 +69,8 @@ describe("image embeds (#324)", () => {
     ["[[a.png]]", []],
     ["**bold ![[a.png]]**", ["a.png"]],
     ["| a |\n|---|\n| ![[a.png]] |", ["a.png"]],
+    // In a table the bar that sets the size is escaped, as in Obsidian.
+    ["| a |\n|---|\n| ![[a.png\\|300]] |", ["a.png"]],
   ];
 
   it("is read alike by the Live editor and the table renderer", () => {

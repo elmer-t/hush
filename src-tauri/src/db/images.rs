@@ -1,6 +1,7 @@
 //! Images stored in the vault (#323): the bytes of a pasted, dropped or chosen picture,
 //! under a name a note embeds as `![[name.png]]`. See docs/decisions.md, Images.
 
+use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -36,6 +37,23 @@ pub(super) fn set_note_images(conn: &Connection, id: i64, names: &[String]) -> R
     Ok(())
 }
 
+/// The file name and the bytes of the image file at `path`, for [`Vault::store_image`].
+/// At most one byte over the cap is read, whatever the file system says the size is (a
+/// device or a pipe has none), and the caller reads before it takes the vault.
+pub fn read_image_file(path: &Path) -> Result<(String, Vec<u8>)> {
+    let file = std::fs::File::open(path).map_err(Error::ImageFile)?;
+    if file.metadata().map_err(Error::ImageFile)?.len() > MAX_IMAGE_BYTES {
+        return Err(Error::ImageTooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes).map_err(Error::ImageFile)?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(Error::ImageTooLarge);
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok((name, bytes))
+}
+
 /// The images no note names, trashed notes included. Reads `images` and `note_images`
 /// only, never `notes`.
 const UNUSED: &str = "SELECT id FROM images WHERE NOT EXISTS (SELECT 1 FROM note_images n WHERE n.name_key = images.name_key)";
@@ -68,18 +86,6 @@ impl Vault {
         Ok(StoredImage { name })
     }
 
-    /// Stores the image file at `path` under its file name. A file over the cap is
-    /// refused on its size, before it is read.
-    pub fn store_image_file(&mut self, path: &Path) -> Result<StoredImage> {
-        let size = std::fs::metadata(path).map_err(Error::ImageFile)?.len();
-        if size > MAX_IMAGE_BYTES {
-            return Err(Error::ImageTooLarge);
-        }
-        let bytes = std::fs::read(path).map_err(Error::ImageFile)?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.store_image(&name, &bytes)
-    }
-
     /// The image an embed of `name` shows (case ignored), without its bytes.
     pub fn image_info(&self, name: &str) -> Result<ImageInfo> {
         self.conn
@@ -107,14 +113,11 @@ impl Vault {
 
     /// Removes every image that no note names any more, with its bytes. Returns how
     /// many. Run at unlock and not at save: after a save that removed an embed, undo
-    /// can still bring the embed back.
+    /// can still bring the embed back. `secure_delete` overwrites the bytes, so the time
+    /// grows with what is removed.
     pub fn remove_unused_images(&mut self) -> Result<usize> {
-        let removed = self.conn.execute(&format!("DELETE FROM images WHERE id IN ({UNUSED})"), [])?;
-        if removed > 0 {
-            // The delete is done; space not given back now is given back next time.
-            let _ = self.give_back_free_pages();
-        }
-        Ok(removed)
+        // Only deletes: the free pages go back after unlock, by the free-space job (#305).
+        Ok(self.conn.execute(&format!("DELETE FROM images WHERE id IN ({UNUSED})"), [])?)
     }
 }
 
@@ -192,11 +195,18 @@ mod tests {
     /// A sparse file far over the cap: were it read, the test would need that memory.
     #[test]
     fn a_file_over_the_cap_is_refused_without_being_read() {
-        let (dir, mut vault) = vault();
+        let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("huge.png");
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(1 << 40).unwrap();
-        assert!(matches!(vault.store_image_file(&path), Err(Error::ImageTooLarge)));
+        assert!(matches!(read_image_file(&path), Err(Error::ImageTooLarge)));
+    }
+
+    /// A device has no size, and no end: reading stops one byte over the cap.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_a_size_is_read_no_further_than_the_cap() {
+        assert!(matches!(read_image_file(Path::new("/dev/zero")), Err(Error::ImageTooLarge)));
     }
 
     #[test]
@@ -204,8 +214,9 @@ mod tests {
         let (dir, mut vault) = vault();
         let path = dir.path().join("Holiday photo.PNG");
         std::fs::write(&path, PNG).unwrap();
-        assert_eq!(vault.store_image_file(&path).unwrap().name, "Holiday photo.PNG");
-        assert!(matches!(vault.store_image_file(&dir.path().join("missing.png")), Err(Error::ImageFile(_))));
+        let (name, bytes) = read_image_file(&path).unwrap();
+        assert_eq!(vault.store_image(&name, &bytes).unwrap().name, "Holiday photo.PNG");
+        assert!(matches!(read_image_file(&dir.path().join("missing.png")), Err(Error::ImageFile(_))));
     }
 
     #[test]
@@ -251,11 +262,26 @@ mod tests {
     }
 
     #[test]
-    fn only_image_embeds_outside_code_count() {
+    fn only_image_embeds_count() {
         let (_dir, mut vault) = vault();
-        let body = "---\ncover: \"![[front.png]]\"\n---\n![[Note]] ![[file.pdf]] ![[dir/a.png|300]] ![[A.PNG]]\n\n`![[inline.png]]`\n\n```\n![[fenced.png]]\n```\n";
-        let id = vault.create_note("", "Note", body).unwrap();
+        let id = vault.create_note("", "Note", "![[Note]] ![[file.pdf]] ![[dir/a.png|300]] ![[A.PNG]] [[b.png]]").unwrap();
         assert_eq!(embedded(&vault, id), ["a.png"]);
+    }
+
+    /// Rather an image too many than one too few: this parser and the Live editor do
+    /// not agree on every fence, and an image the note shows must never be removed.
+    #[test]
+    fn an_embed_in_code_or_frontmatter_keeps_its_image_too() {
+        let (_dir, mut vault) = vault();
+        let body = "---\ncover: \"![[front.png]]\"\n---\n`![[inline.png]]`\n\n```\n![[fenced.png]]\n```\n";
+        let id = vault.create_note("", "Note", body).unwrap();
+        assert_eq!(embedded(&vault, id), ["fenced.png", "front.png", "inline.png"]);
+        // Fences the two parsers read differently: a longer fence holding a shorter one,
+        // and a line of inline code that starts with three backticks.
+        for body in ["````\n```\n````\n![[shown.png]]", "```x``` is inline\n\n![[shown.png]]"] {
+            vault.update_body(id, body).unwrap();
+            assert_eq!(embedded(&vault, id), ["shown.png"], "{body}");
+        }
     }
 
     #[test]

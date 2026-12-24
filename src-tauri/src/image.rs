@@ -137,13 +137,15 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut at = 2;
     let mut turned = false;
+    // Only the first EXIF segment counts, so a file of a million of them costs nothing.
+    let mut exif_seen = false;
     loop {
         // A marker is 0xFF and a code; fill bytes (more 0xFF) may come before the code.
         (*bytes.get(at)? == 0xFF).then_some(())?;
-        let mut code = *bytes.get(at + 1)?;
+        let mut code = *bytes.get(at.checked_add(1)?)?;
         while code == 0xFF {
             at += 1;
-            code = *bytes.get(at + 1)?;
+            code = *bytes.get(at.checked_add(1)?)?;
         }
         at += 2;
         match code {
@@ -155,17 +157,16 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         let length = be16(bytes, at)? as usize;
         (length >= 2).then_some(())?;
-        let segment = bytes.get(at + 2..at.checked_add(length)?)?;
+        let segment = bytes.get(at.checked_add(2)?..at.checked_add(length)?)?;
         match code {
             // A frame header (every SOF but the three that are not: DHT, JPG, DAC).
             0xC0..=0xCF if !matches!(code, 0xC4 | 0xC8 | 0xCC) => {
                 let (height, width) = (be16(segment, 1)?, be16(segment, 3)?);
                 return Some(if turned { (height, width) } else { (width, height) });
             }
-            0xE1 => {
-                if let Some(orientation) = exif_orientation(segment) {
-                    turned = (5..=8).contains(&orientation);
-                }
+            0xE1 if !exif_seen && segment.starts_with(b"Exif\0\0") => {
+                exif_seen = true;
+                turned = exif_orientation(segment).is_some_and(|orientation| (5..=8).contains(&orientation));
             }
             _ => {}
         }
@@ -173,7 +174,12 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// The orientation tag (0x0112) of the first image directory in an EXIF segment.
+/// The most directory entries read in search of the orientation: it is among the first
+/// tags a camera writes, and the count in the file is not to be trusted.
+const MAX_EXIF_ENTRIES: usize = 64;
+
+/// The orientation tag (0x0112) of the first image directory in an EXIF segment. Stops
+/// at the first entry that lies outside the segment.
 fn exif_orientation(segment: &[u8]) -> Option<u32> {
     let tiff = segment.strip_prefix(b"Exif\0\0")?;
     let little = match tiff.get(..2)? {
@@ -183,13 +189,16 @@ fn exif_orientation(segment: &[u8]) -> Option<u32> {
     };
     let u16_at = |at: usize| if little { le16(tiff, at) } else { be16(tiff, at) };
     let u32_at = |at: usize| if little { le32(tiff, at) } else { be32(tiff, at) };
-    let directory = u32_at(4)? as usize;
-    let entries = u16_at(directory)? as usize;
+    let directory = usize::try_from(u32_at(4)?).ok()?;
+    let entries = (u16_at(directory)? as usize).min(MAX_EXIF_ENTRIES);
     // An entry is 12 bytes: tag, type, count, value. The orientation is a SHORT.
-    (0..entries).map(|i| directory + 2 + i * 12).find_map(|entry| match u16_at(entry)? {
-        0x0112 => u16_at(entry.checked_add(8)?),
-        _ => None,
-    })
+    for i in 0..entries {
+        let entry = directory.checked_add(2 + i * 12)?;
+        if u16_at(entry)? == 0x0112 {
+            return u16_at(entry.checked_add(8)?);
+        }
+    }
+    None
 }
 
 /// A name without its extension, and the extension without the dot (`""` for none).
@@ -205,6 +214,18 @@ fn last_part(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// What is trimmed from the ends of a name, here and in `imageEmbed.ts` (`trimName`), so
+/// both sides read every embed alike: Unicode white space, and the byte order mark,
+/// which JavaScript counts as white space and Rust does not.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// Spaces and dots, which a name may not start or end with.
+fn is_edge(c: char) -> bool {
+    is_space(c) || c == '.'
+}
+
 /// A character a name may not hold: it would end or change the embed (`]`, `|`, `#`),
 /// or it is part of Obsidian's link syntax (`[`, `^`), a path, or not printable.
 fn forbidden(c: char) -> bool {
@@ -217,7 +238,7 @@ fn forbidden(c: char) -> bool {
 /// characters. A name with nothing left becomes `image`.
 pub fn clean_name(wanted: &str, format: Format) -> String {
     let name: String = last_part(wanted).chars().filter(|c| !forbidden(*c)).collect();
-    let name = name.trim_matches([' ', '.']);
+    let name = name.trim_matches(is_edge);
     let (stem, ext) = split_extension(name);
     let given = ext.to_lowercase();
     let known = EXTENSIONS.contains(&given.as_str());
@@ -225,11 +246,11 @@ pub fn clean_name(wanted: &str, format: Format) -> String {
     // (`notes.v2`) is part of the name.
     let stem = if known { stem } else { name };
     let ext = if format.extensions().contains(&given.as_str()) { ext } else { format.extensions()[0] };
-    let stem = stem.trim_matches([' ', '.']);
+    let stem = stem.trim_matches(is_edge);
     let stem = if stem.is_empty() { "image" } else { stem };
     let room = MAX_NAME_CHARS - ext.chars().count() - 1;
     let stem: String = stem.chars().take(room).collect();
-    format!("{}.{ext}", stem.trim_end_matches([' ', '.']))
+    format!("{}.{ext}", stem.trim_end_matches(is_edge))
 }
 
 /// `name` with ` <n>` before the extension: what a name gets when it is taken.
@@ -251,12 +272,13 @@ pub fn name_key(name: &str) -> String {
 ///
 /// A part after `|` or `#` is ignored (`a.png|300`), and so is a folder before the name
 /// (`attachments/a.png`, as an imported Obsidian note may have): the last part is the
-/// name, and it must end in one of the image extensions, any case.
+/// name, and it must end in one of the image extensions, any case. In a table the `|`
+/// is written `\|`; that backslash is not part of the name.
 pub fn embed_name(inner: &str) -> Option<&str> {
     let target = inner.split(['|', '#']).next().unwrap_or(inner);
-    let name = last_part(target).trim();
+    let name = last_part(target.trim_end_matches('\\')).trim_matches(is_space);
     let (stem, ext) = split_extension(name);
-    (!stem.trim().is_empty() && ext != name && EXTENSIONS.contains(&ext.to_lowercase().as_str())).then_some(name)
+    (!stem.trim_matches(is_space).is_empty() && EXTENSIONS.contains(&ext.to_lowercase().as_str())).then_some(name)
 }
 
 #[cfg(test)]
@@ -387,10 +409,33 @@ mod tests {
         let mut far = jpeg_with_orientation(6, true);
         far[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(dimensions(Format::Jpeg, &far), Some((3, 2)));
+        // A directory that claims more entries than it has ends at the segment's end.
+        let mut many = jpeg_with_orientation(6, true);
+        many[20..22].copy_from_slice(&u16::MAX.to_le_bytes());
+        many[22..24].copy_from_slice(&[0, 0]);
+        assert_eq!(dimensions(Format::Jpeg, &many), Some((3, 2)));
         // A size of zero is no size.
         let mut empty = GIF.to_vec();
         empty[6] = 0;
         assert_eq!(dimensions(Format::Gif, &empty), None);
+    }
+
+    /// A file made of EXIF segments that each claim 65,535 entries is read in no time:
+    /// only the first segment counts, and at most [`MAX_EXIF_ENTRIES`] of its entries.
+    #[test]
+    fn many_exif_segments_cost_nothing() {
+        let mut bytes = vec![0xff, 0xd8];
+        let mut segment = b"Exif\0\0II*\0\x08\0\0\0\xff\xff".to_vec();
+        segment.resize(6 + 10 + 64 * 12, 0);
+        for _ in 0..20_000 {
+            bytes.extend_from_slice(&[0xff, 0xe1]);
+            bytes.extend_from_slice(&((segment.len() + 2) as u16).to_be_bytes());
+            bytes.extend_from_slice(&segment);
+        }
+        bytes.extend_from_slice(&JPEG[20..]);
+        let started = std::time::Instant::now();
+        assert_eq!(dimensions(Format::Jpeg, &bytes), Some((3, 2)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
@@ -416,6 +461,9 @@ mod tests {
             // An ending that is no image extension belongs to the name.
             ("report.v2", Format::Png, "report.v2.png"),
             ("report.pdf", Format::Png, "report.pdf.png"),
+            // White space of every kind at the ends goes; an embed would not find it.
+            ("\u{a0}shot.png", Format::Png, "shot.png"),
+            ("\u{feff}shot\u{3000}.png\u{2028}", Format::Png, "shot.png"),
             // Nothing left.
             ("", Format::Png, "image.png"),
             ("[]", Format::Png, "image.png"),
@@ -460,6 +508,14 @@ mod tests {
             ("dir/a.png|300", Some("a.png")),
             ("dir\\sub/a.png", Some("a.png")),
             (" a.png ", Some("a.png")),
+            // White space of every kind at the ends, as JavaScript trims it too.
+            ("\u{a0}a.png\u{3000}", Some("a.png")),
+            ("\u{feff}a.png\u{85}", Some("a.png")),
+            ("\ta.png\u{2028}", Some("a.png")),
+            // In a table the bar is escaped.
+            ("a.png\\|300", Some("a.png")),
+            ("dir/a.png\\|300", Some("a.png")),
+            ("a b.c.png", Some("a b.c.png")),
             // Not images.
             ("Note", None),
             ("file.pdf", None),

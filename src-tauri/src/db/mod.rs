@@ -45,7 +45,7 @@ pub use heads::{
     new_stored_head,
 };
 pub use icon::{VAULT_ICON_SETTING, VaultIcon};
-pub use images::{ImageInfo, StoredImage};
+pub use images::{ImageInfo, StoredImage, read_image_file};
 pub use internals::{HeadTime, NoteInternals, NoteTag, NoteVector, TagSource};
 pub use links::{Backlink, OutgoingLink, Resolution, SNIPPET_CHARS};
 pub use lock::lock_path;

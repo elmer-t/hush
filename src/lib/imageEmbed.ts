@@ -6,8 +6,14 @@ import type { MarkdownConfig } from "@lezer/markdown";
  * which decides what a note keeps alive; `imageEmbed.test.ts` holds the same table of inputs.
  */
 
-/** The endings an image embed may have, lowercase. */
-const EXTENSIONS = ["jpg", "jpeg", "png", "gif", "webp"];
+/** The endings an image embed may have, lowercase: the four formats Hush stores. */
+export const IMAGE_EXTENSIONS: readonly string[] = ["jpg", "jpeg", "png", "gif", "webp"];
+
+/**
+ * `text` without white space at its ends, as `image::is_space` trims it in Rust: what
+ * JavaScript calls white space (the byte order mark included), and U+0085, which it does not.
+ */
+const trimName = (text: string) => text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, "");
 
 /** An image embed found in some text. Offsets are into that text. */
 export type ImageEmbed = {
@@ -20,14 +26,15 @@ export type ImageEmbed = {
 /**
  * The image an embed names, given the text between `![[` and `]]`; null when the embed is
  * not an image (an embedded note, a PDF) and stays text. A part after `|` or `#` is ignored
- * (`a.png|300`), and so is a folder before the name (`attachments/a.png`).
+ * (`a.png|300`), and so is a folder before the name (`attachments/a.png`). In a table the
+ * `|` is written `\\|`; that backslash is not part of the name.
  */
 export function embedName(inner: string): string | null {
-  const target = inner.split(/[|#]/)[0];
-  const name = target.split(/[\\/]/).pop()!.trim();
+  const target = inner.split(/[|#]/)[0].replace(/\\+$/, "");
+  const name = trimName(target.split(/[\\/]/).pop()!);
   const dot = name.lastIndexOf(".");
-  if (dot <= 0 || !name.slice(0, dot).trim()) return null;
-  return EXTENSIONS.includes(name.slice(dot + 1).toLowerCase()) ? name : null;
+  if (dot <= 0 || !trimName(name.slice(0, dot))) return null;
+  return IMAGE_EXTENSIONS.includes(name.slice(dot + 1).toLowerCase()) ? name : null;
 }
 
 /**
