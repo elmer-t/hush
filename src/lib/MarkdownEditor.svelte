@@ -32,6 +32,7 @@
   import { frontmatterRange } from "$lib/liveDecorations";
   import { liveLinks } from "$lib/liveLinks";
   import { livePreview } from "$lib/livePreview";
+  import { missingLinks } from "$lib/missingLinks";
   import { spellCheck, type Misspelled } from "$lib/spellCheck";
   import { correct, spellMenu } from "$lib/spellMenu";
   import { spelling } from "$lib/spelling.svelte";
@@ -68,6 +69,8 @@
     reset: () => linkBar?.reset(),
   });
 
+  // Links to notes that do not exist look different in Live (#322).
+  const missing = missingLinks(api.missingLinks);
   // Pasted, dropped and chosen images go into the vault and are embedded (#325).
   const images: ImageInsertion = {
     store: api.storeImage,
@@ -85,7 +88,7 @@
   const modeConfig = new Compartment();
   const modeExtensions = (m: EditorMode): Extension =>
     m === "live"
-      ? [livePreview(), links]
+      ? [livePreview(), links, missing]
       : [
           highlightActiveLine(),
           markdown({ base: markdownLanguage, codeLanguages: codeLanguage }),

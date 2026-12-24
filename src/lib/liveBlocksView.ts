@@ -3,8 +3,9 @@ import { StateField, type EditorState, type Extension, type Range } from "@codem
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { findBlocks, shownBlocks, tableCellPos, toggleTask, type LiveBlock } from "$lib/liveBlocks";
 import type { LiveWidget } from "$lib/liveDecorations";
-import { IMAGE_EMBED_ATTR, renderMarkdown } from "$lib/markdown";
 import { parseImageEmbed } from "$lib/imageEmbed";
+import { IMAGE_EMBED_ATTR, renderMarkdown } from "$lib/markdown";
+import { markTableLinks, missingLinksOf } from "$lib/missingLinkState";
 import type { ImageInfo } from "$lib/noteImages";
 import { vaultImages } from "$lib/vaultImages";
 
@@ -207,6 +208,8 @@ class BlockWidget extends WidgetType {
       dom.append(content);
       // Links in the table are Live links (#137): the link handler opens them and shows the bar.
       for (const a of dom.querySelectorAll("a")) a.classList.add(a.classList.contains("wikilink") ? "cm-live-wikilink" : "cm-live-link");
+      // A table drawn after the vault's answer has the missing look from the start (#322).
+      markTableLinks(dom, missingLinksOf(view.state));
     } else {
       dom.className = this.block ? "cm-live-image-block" : "cm-live-image";
       // The image's paragraph, unwrapped.

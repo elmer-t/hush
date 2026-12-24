@@ -14,6 +14,9 @@
 //! vault, so a slow panel query of the note just left delays the next note's
 //! `open_note`: "next open" is what a quick second click waits for.
 //!
+//! After a note is shown, the Live editor asks once which of the links in view name no
+//! note (`missing_links`, #322); that is timed for 100 targets.
+//!
 //! Selecting a folder in the tree sends three more: the sidebar stores the folder, lists
 //! its notes newest first, and the tree loads the folder's first page. They are timed for
 //! a small folder, a top-level one, one with a third of the vault and one of 100 kB
@@ -348,6 +351,28 @@ fn open_note_benchmark() {
         let backlinks = session.with_vault(|v| v.backlinks(id(hub))).unwrap().len();
         report(&format!("hub {hub} ({backlinks} backlinks)"), (0..5).map(|_| switch(&session, id(hub))).collect());
     }
+
+    // The Live editor asks which links in view name no note (#322), once after a note
+    // is shown: 100 targets, a third of them missing, one in ten titled `Notes` (100
+    // notes with that title). A note clicked right after waits for it.
+    println!();
+    println!("== Which of 100 link targets are missing ==");
+    let targets: Vec<String> = (0..100)
+        .map(|n| match n % 10 {
+            0 => "Notes".to_string(),
+            1..=3 => format!("No such note {n}"),
+            _ => title(HUBS + rng.below(notes - HUBS)),
+        })
+        .collect();
+    let mut lookups: Vec<Duration> = (0..SAMPLES)
+        .map(|_| {
+            let (missing, took) = timed(|| session.with_vault(|v| v.missing_links(&targets)).unwrap());
+            assert_eq!(missing.len(), 30);
+            took
+        })
+        .collect();
+    lookups.sort();
+    println!("missing_links: median {}, worst {}", ms(lookups[lookups.len() / 2]), ms(*lookups.last().unwrap()));
 
     // Selecting a folder in the tree: the sidebar stores it, lists the folder's notes
     // newest first (for the Recent view, also while the tree shows) and the tree loads

@@ -15,6 +15,7 @@
   } from "$lib/api";
   import { confirmFolderTrash, confirmTrash } from "$lib/confirmTrash";
   import { findNote, rebase } from "$lib/explorer.svelte";
+  import { invalidateMissingLinks } from "$lib/missingLinks";
   import { model, watchModel } from "$lib/modelStatus.svelte";
   import Activity from "$lib/Activity.svelte";
   import Icon from "$lib/Icon.svelte";
@@ -97,6 +98,14 @@
   // Bumped when the open note was saved or other notes changed, so the links panels and
   // the related notes' reasons are read again.
   let linksRevision = $state(0);
+  /**
+   * Notes came or went, or changed name or folder: the panels are read again, and so are
+   * the open note's links to missing notes (#322).
+   */
+  function notesChanged() {
+    linksRevision++;
+    invalidateMissingLinks();
+  }
   // The chooser a clicked ambiguous or unresolved link opens.
   let linkMenu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
   let showInternals = $state(loadStored(KEYS.showInternals, false, isBoolean));
@@ -557,7 +566,7 @@
       const note = await api.createLinkedNote(target);
       await sidebar?.refresh([note.note.folder]);
       show(note, false);
-      linksRevision++;
+      notesChanged();
     } catch (e) {
       error = errorMessage(e);
     }
@@ -617,6 +626,7 @@
     await editor?.flush();
     try {
       const note = await api.createNote(folder);
+      notesChanged();
       await sidebar?.refresh([note.note.folder]);
       show(note, true);
     } catch (e) {
@@ -636,7 +646,7 @@
   async function renamed(fresh: OpenedNote) {
     // A move changes both the old and the new folder.
     const changed = [fresh.note.folder];
-    linksRevision++;
+    notesChanged();
     if (summary?.id === fresh.note.id) {
       changed.push(summary.folder);
       summary = fresh.note;
@@ -648,6 +658,7 @@
   async function restored(note: OpenedNote) {
     // Restored notes can be gone back to again.
     gone = new Set();
+    notesChanged();
     await sidebar?.refresh();
     show(note, false);
   }
@@ -673,7 +684,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
+    notesChanged();
     await sidebar?.refresh([...sources, folder]);
     // Reopen, so its folder field and any rewritten links are current.
     if (open !== null) {
@@ -700,7 +711,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
+    notesChanged();
     await sidebar?.folderMoved(from, moved);
     if (open !== null) {
       try {
@@ -825,7 +836,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
+    notesChanged();
     if (open !== null) opened = summary = meta = null;
     gone = new Set([...gone, ...ids]);
     void loadTrashCount();
@@ -853,7 +864,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
+    notesChanged();
     if (open !== null) opened = summary = meta = null;
     void loadTrashCount();
     return true;
@@ -861,6 +872,7 @@
 
   async function restoredFolder() {
     gone = new Set();
+    notesChanged();
     await sidebar?.refresh();
   }
 
@@ -868,6 +880,7 @@
     const changed = summary?.id === id ? [summary.folder] : [];
     if (opened?.note.id === id) opened = summary = meta = null;
     gone = new Set(gone).add(id);
+    notesChanged();
     void loadTrashCount();
     await sidebar?.refresh(changed);
   }
@@ -1023,7 +1036,12 @@
   <main>
     {#if error}<p class="callout danger banner" role="alert"><Icon name="alert" />{error}</p>{/if}
     {#if importOpened}
-      <div class="page" hidden={view !== "import"}><Import onimported={() => sidebar?.refresh("all")} /></div>
+      <div class="page" hidden={view !== "import"}><Import
+          onimported={() => {
+            notesChanged();
+            return sidebar?.refresh("all");
+          }}
+        /></div>
     {/if}
     {#if view === "settings"}
       <div class="page"><Settings onreviewtag={reviewTag} oncompacting={compactingChanged} onvaulticon={(icon) => (vaultIcon = icon)} /></div>

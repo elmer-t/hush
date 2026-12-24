@@ -161,6 +161,7 @@ All in `:root` in `src/app.css`. A colour token may hold any CSS colour (`#rgb`,
 |---|---|
 | `--accent` | Links, primary buttons, focus rings, tag nodes and meaning edges in the graph |
 | `--accent-text` | Text on `--accent` |
+| `--link-missing` | A link in a note to a note that does not exist. Keep it at 4.5:1 or more on `--bg`, `--surface`, `--code`, `--panel` and `--text-selection` |
 | `--accent-soft` | Tinted backgrounds: chips, primary diagram boxes |
 | `--accent-soft-text` | Text on `--accent-soft` |
 | `--selection` | A selected row |

@@ -29,6 +29,14 @@ pub fn resolve_link(session: State<'_, Session>, target: String) -> Result<Outgo
     Ok(session.with_vault(|v| v.resolve_link_notes(&target))?)
 }
 
+/// Which of `targets` (written as for [`resolve_link`]) name no note, for the Live
+/// editor to show those links dimmed (#322). The editor sends the links in view in one
+/// call, so opening a note waits behind this at most once.
+#[tauri::command(async)]
+pub fn missing_links(session: State<'_, Session>, targets: Vec<String>) -> Result<Vec<String>> {
+    Ok(session.with_vault(|v| v.missing_links(&targets))?)
+}
+
 /// Creates the note an unresolved link target names (`path/Title` makes `Title` in
 /// folder `path`) and opens it.
 #[tauri::command(async)]

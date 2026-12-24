@@ -562,6 +562,8 @@ export const api = {
   outgoingLinks: (id: number) => invoke<OutgoingLink[]>("outgoing_links", { id }),
   /** What a link target (between `[[` and `]]`, without heading or alias) resolves to. */
   resolveLink: (target: string) => invoke<OutgoingLink>("resolve_link", { target }),
+  /** Which of `targets` (written as for `resolveLink`) name no note, spelled as asked (#322). */
+  missingLinks: (targets: string[]) => invoke<string[]>("missing_links", { targets }),
   /** Creates and opens the note an unresolved link target names (`path/Title`). */
   createLinkedNote: (target: string) => invoke<OpenedNote>("create_linked_note", { target }),
   /** The collapsed sections of the details panel, stored in the vault. */

@@ -1,6 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
+import { drawnMissing, MISSING_LINK_CLASS } from "$lib/missingLinkState";
 import { parseWikilink } from "$lib/wikilink";
 
 /**
@@ -146,7 +147,10 @@ const bareUrl: NodeHandler = (node, cx) => {
   linkMark(cx, node.from, node.to, node);
 };
 
-/** `[[target#heading|alias]]`: the text `markdown.ts` renders, as a link. */
+/**
+ * `[[target#heading|alias]]`: the text `markdown.ts` renders, as a link. A link whose target
+ * names no note has the missing look as well (#322).
+ */
 const wikilink: NodeHandler = (node, cx) => {
   const link = parseWikilink(cx.state.sliceDoc(node.from, node.to), 0);
   if (!link) return;
@@ -154,7 +158,8 @@ const wikilink: NodeHandler = (node, cx) => {
   const textFrom = node.from + link.textFrom;
   const textTo = node.from + link.textTo;
   cx.syntax(node.from, textFrom, revealed);
-  cx.mark(textFrom, textTo, "cm-live-wikilink", { "data-target": link.target });
+  const cls = drawnMissing(cx.state, node.from, link.target) ? `cm-live-wikilink ${MISSING_LINK_CLASS}` : "cm-live-wikilink";
+  cx.mark(textFrom, textTo, cls, { "data-target": link.target });
   cx.syntax(textTo, node.to, revealed);
 };
 
