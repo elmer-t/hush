@@ -12,12 +12,18 @@ use super::opening::{Opened, OpenTimings, StepClock};
 use super::{LOCKED_EVENT, LOCKING_EVENT, Result, activity, embeddings, training};
 use crate::activity::{Job, count};
 use crate::config::Config;
-use crate::db::{self, Compacted, OpenStep, UpgradeStep, Vault, VaultIcon, VaultSpace};
+use crate::db::{self, Compacted, OpenStep, Rebuilt, UpgradeStep, Vault, VaultCheck, VaultIcon, VaultSpace};
 use crate::session::{self, LockReason, LockStep, LockTimings, Session};
 
 /// Emitted with a [`crate::db::Upgrade`] while opening a vault runs a migration that
 /// rebuilds derived data, so the unlock screen can show progress.
 pub const VAULT_UPGRADE_EVENT: &str = "vault-upgrade";
+
+/// Emitted with a [`crate::db::CheckProgress`] while `check_vault` runs.
+pub const VAULT_CHECK_EVENT: &str = "vault-check";
+
+/// Emitted with a [`crate::db::Upgrade`] (notes indexed) while `rebuild_search_index` runs.
+pub const VAULT_REBUILD_EVENT: &str = "vault-rebuild";
 
 
 #[derive(Serialize)]
@@ -297,6 +303,47 @@ pub async fn compact_vault(app: AppHandle) -> Result<Compacted> {
     })
     .await
     .expect("compaction panicked")
+}
+
+/// Checks the vault (see [`crate::db::Vault::check`]), reporting each step on
+/// [`VAULT_CHECK_EVENT`]. Runs like a compaction (see [`Session::compact`]): it holds
+/// the vault, the vault doesn't auto-lock meanwhile, and `stop_vault_task`, locking or
+/// quitting stops it.
+#[tauri::command]
+pub async fn check_vault(app: AppHandle) -> Result<VaultCheck> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<Session>();
+        Ok(session.compact(|v| {
+            v.check(&mut |progress| drop(app.emit(VAULT_CHECK_EVENT, progress)), &|| session.compaction_cancelled())
+        })?)
+    })
+    .await
+    .expect("vault check panicked")
+}
+
+/// Rebuilds the search index from the notes (see [`crate::db::Vault::rebuild_search_index`]),
+/// reporting the notes indexed on [`VAULT_REBUILD_EVENT`]. `None` when it was stopped:
+/// the index is then as it was. Runs like a compaction, as `check_vault` does.
+#[tauri::command]
+pub async fn rebuild_search_index(app: AppHandle) -> Result<Option<Rebuilt>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<Session>();
+        Ok(session.compact(|v| {
+            v.rebuild_search_index(
+                &db::available_space,
+                &mut |progress| drop(app.emit(VAULT_REBUILD_EVENT, progress)),
+                &|| session.compaction_cancelled(),
+            )
+        })?)
+    })
+    .await
+    .expect("search index rebuild panicked")
+}
+
+/// Stops a running vault check or search index rebuild. Doesn't wait for the vault.
+#[tauri::command(async)]
+pub fn stop_vault_task(session: State<'_, Session>) {
+    session.cancel_compaction();
 }
 
 /// Exits after the frontend has saved pending edits; the vault is locked on exit.
