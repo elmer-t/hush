@@ -97,9 +97,15 @@
   let collapsed = $state<DetailsSection[]>([]);
   // Bumped when the open note was saved or other notes changed, so the links panels and
   // the related notes' reasons are read again.
-  // Where notes come or go, or change name or folder, `invalidateMissingLinks()` goes with
-  // it: the open note's links to them are looked up again (#322).
   let linksRevision = $state(0);
+  /**
+   * Notes came or went, or changed name or folder: the panels are read again, and so are
+   * the open note's links to missing notes (#322).
+   */
+  function notesChanged() {
+    linksRevision++;
+    invalidateMissingLinks();
+  }
   // The chooser a clicked ambiguous or unresolved link opens.
   let linkMenu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
   let showInternals = $state(loadStored(KEYS.showInternals, false, isBoolean));
@@ -560,8 +566,7 @@
       const note = await api.createLinkedNote(target);
       await sidebar?.refresh([note.note.folder]);
       show(note, false);
-      linksRevision++;
-      invalidateMissingLinks();
+      notesChanged();
     } catch (e) {
       error = errorMessage(e);
     }
@@ -621,7 +626,7 @@
     await editor?.flush();
     try {
       const note = await api.createNote(folder);
-      invalidateMissingLinks();
+      notesChanged();
       await sidebar?.refresh([note.note.folder]);
       show(note, true);
     } catch (e) {
@@ -641,8 +646,7 @@
   async function renamed(fresh: OpenedNote) {
     // A move changes both the old and the new folder.
     const changed = [fresh.note.folder];
-    linksRevision++;
-    invalidateMissingLinks();
+    notesChanged();
     if (summary?.id === fresh.note.id) {
       changed.push(summary.folder);
       summary = fresh.note;
@@ -654,7 +658,7 @@
   async function restored(note: OpenedNote) {
     // Restored notes can be gone back to again.
     gone = new Set();
-    invalidateMissingLinks();
+    notesChanged();
     await sidebar?.refresh();
     show(note, false);
   }
@@ -680,8 +684,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
-    invalidateMissingLinks();
+    notesChanged();
     await sidebar?.refresh([...sources, folder]);
     // Reopen, so its folder field and any rewritten links are current.
     if (open !== null) {
@@ -708,8 +711,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
-    invalidateMissingLinks();
+    notesChanged();
     await sidebar?.folderMoved(from, moved);
     if (open !== null) {
       try {
@@ -834,8 +836,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
-    invalidateMissingLinks();
+    notesChanged();
     if (open !== null) opened = summary = meta = null;
     gone = new Set([...gone, ...ids]);
     void loadTrashCount();
@@ -863,8 +864,7 @@
     }
     error = "";
     // Links may have been rewritten, or their notes trashed.
-    linksRevision++;
-    invalidateMissingLinks();
+    notesChanged();
     if (open !== null) opened = summary = meta = null;
     void loadTrashCount();
     return true;
@@ -872,7 +872,7 @@
 
   async function restoredFolder() {
     gone = new Set();
-    invalidateMissingLinks();
+    notesChanged();
     await sidebar?.refresh();
   }
 
@@ -880,7 +880,7 @@
     const changed = summary?.id === id ? [summary.folder] : [];
     if (opened?.note.id === id) opened = summary = meta = null;
     gone = new Set(gone).add(id);
-    invalidateMissingLinks();
+    notesChanged();
     void loadTrashCount();
     await sidebar?.refresh(changed);
   }
@@ -1038,7 +1038,7 @@
     {#if importOpened}
       <div class="page" hidden={view !== "import"}><Import
           onimported={() => {
-            invalidateMissingLinks();
+            notesChanged();
             return sidebar?.refresh("all");
           }}
         /></div>

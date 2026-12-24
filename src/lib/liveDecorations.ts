@@ -1,7 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
-import { MISSING_LINK_CLASS, missingLinksOf } from "$lib/missingLinkState";
+import { drawnMissing, MISSING_LINK_CLASS } from "$lib/missingLinkState";
 import { parseWikilink } from "$lib/wikilink";
 
 /**
@@ -158,7 +158,7 @@ const wikilink: NodeHandler = (node, cx) => {
   const textFrom = node.from + link.textFrom;
   const textTo = node.from + link.textTo;
   cx.syntax(node.from, textFrom, revealed);
-  const cls = missingLinksOf(cx.state).has(link.target) ? `cm-live-wikilink ${MISSING_LINK_CLASS}` : "cm-live-wikilink";
+  const cls = drawnMissing(cx.state, node.from, link.target) ? `cm-live-wikilink ${MISSING_LINK_CLASS}` : "cm-live-wikilink";
   cx.mark(textFrom, textTo, cls, { "data-target": link.target });
   cx.syntax(textTo, node.to, revealed);
 };

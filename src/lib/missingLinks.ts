@@ -2,7 +2,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { frontmatterRange, type DocRange } from "$lib/liveDecorations";
-import { MISSING_LINK_CLASS, missingLinksField, missingLinksOf, setMissingLinks } from "$lib/missingLinkState";
+import { markTableLinks, missingLinksField, missingLinksOf, setMissingLinks } from "$lib/missingLinkState";
 import { parseWikilink } from "$lib/wikilink";
 
 /**
@@ -50,18 +50,18 @@ export function linkTargets(state: EditorState, ranges: readonly DocRange[]): st
 }
 
 /** Most targets in one call: the vault is held for the call, and opening a note waits for it. */
-const BATCH = 500;
+const MAX_BATCH = 500;
 
 /**
  * What one editor knows about its links: the answers so far, and the lookups for the rest.
  * One lookup runs at a time. Answers are kept per target, so scrolling back asks nothing.
  */
 export class MissingLinkTracker {
-  /** Target to whether it is missing. */
-  private known = new Map<string, boolean>();
+  /** Target to whether it is missing, and the `age` of the vault that answer is from. */
+  private known = new Map<string, { missing: boolean; age: number }>();
   private missing: ReadonlySet<string> = new Set();
-  /** Notes changed since the answers came: the next check asks for everything in view. */
-  private stale = false;
+  /** Counts the times notes changed: an answer from before is asked for again. */
+  private age = 0;
   private running = false;
   /** The targets of a check that came while a lookup ran. */
   private waiting: readonly string[] | null = null;
@@ -70,15 +70,15 @@ export class MissingLinkTracker {
     private readonly lookup: MissingLookup,
     /** Called with the missing targets when they changed. */
     private readonly onchange: (missing: ReadonlySet<string>) => void,
-    private readonly batch = BATCH,
+    private readonly maxBatch = MAX_BATCH,
   ) {}
 
   /**
-   * Notes were created, renamed, moved, trashed or restored: every answer may be wrong. The
-   * links keep their look until the next `check` has its answer.
+   * Notes were created, renamed, moved, trashed or restored: every answer may be wrong. Each
+   * link keeps its look until a `check` with it in view has its answer.
    */
   invalidate() {
-    this.stale = true;
+    this.age++;
   }
 
   /** Looks up the `targets` (those in view) that need it. Resolves when nothing is left to do. */
@@ -99,41 +99,27 @@ export class MissingLinkTracker {
   }
 
   private async pass(targets: readonly string[]) {
-    const all = this.stale;
-    this.stale = false;
-    const ask = [...new Set(targets)].filter((t) => all || !this.known.has(t));
+    const age = this.age;
+    const ask = [...new Set(targets)].filter((t) => this.known.get(t)?.age !== age);
     const gone = new Set<string>();
     try {
-      for (let i = 0; i < ask.length; i += this.batch) {
-        for (const target of await this.lookup(ask.slice(i, i + this.batch))) gone.add(target);
+      for (let i = 0; i < ask.length; i += this.maxBatch) {
+        for (const target of await this.lookup(ask.slice(i, i + this.maxBatch))) gone.add(target);
       }
     } catch {
       // No answer (the vault is locking, say): the links stay as they are, and are asked for again.
-      this.stale ||= all;
       return;
     }
-    if (this.stale) {
-      // Notes changed while the answer was on its way.
+    if (this.age !== age) {
+      // Notes changed while the answer was on its way: it may be from before.
       this.waiting ??= targets;
       return;
     }
-    // Answers from before the change are dropped, also for links no longer in view.
-    if (all) this.known.clear();
-    for (const target of ask) this.known.set(target, gone.has(target));
-    const missing = new Set([...this.known].filter(([, isMissing]) => isMissing).map(([target]) => target));
+    for (const target of ask) this.known.set(target, { missing: gone.has(target), age });
+    const missing = new Set([...this.known].filter(([, answer]) => answer.missing).map(([target]) => target));
     if (missing.size === this.missing.size && [...missing].every((t) => this.missing.has(t))) return;
     this.missing = missing;
     this.onchange(missing);
-  }
-}
-
-/**
- * Gives the wikilinks of the rendered tables under `root` the missing look, or takes it away.
- * A table is a widget drawn from its source (`liveBlocksView.ts`), so its links are not marks.
- */
-export function markTableLinks(root: ParentNode, missing: ReadonlySet<string>) {
-  for (const a of root.querySelectorAll<HTMLElement>("a.cm-live-wikilink")) {
-    a.classList.toggle(MISSING_LINK_CLASS, missing.has(a.dataset.target ?? ""));
   }
 }
 
@@ -176,7 +162,9 @@ export function missingLinks(lookup: MissingLookup): Extension {
       schedule(ms: number) {
         if (this.destroyed) return;
         clearTimeout(this.timer);
-        this.timer = setTimeout(() => void this.tracker.check(linkTargets(this.view.state, this.view.visibleRanges)), ms);
+        // The viewport, not `visibleRanges`: those leave out what a widget replaces, and a table
+        // is one, with links of its own.
+        this.timer = setTimeout(() => void this.tracker.check(linkTargets(this.view.state, [this.view.viewport])), ms);
       }
 
       update(u: ViewUpdate) {

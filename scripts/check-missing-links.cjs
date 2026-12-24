@@ -20,6 +20,7 @@ const body = [
   "|---|---|",
   "| [[Ideas]] | there |",
   "| [[Nowhere]] | not there |",
+  "| [[Only in the table]] | not there |",
   "",
   "Last line.",
 ].join("\n");
@@ -32,7 +33,7 @@ async function main() {
   page.on("pageerror", (e) => { if (e.message !== "mock") errors.push(e.message); });
   await page.addInitScript(() => {
     // The vault: the titles that have a note. `calls` are the batches the editor asked for.
-    window.vault = { notes: new Set(["ideas", "twin", "projects/ideas"]), calls: [], hold: null };
+    window.vault = { notes: new Set(["ideas", "idea", "twin", "projects/ideas"]), calls: [], hold: null };
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 0,
       invoke: async (cmd, args) => {
@@ -92,7 +93,7 @@ async function main() {
 
   // 2. Opening a note: one call with the targets in view, each once.
   await mount(body + "\n");
-  check("opening: one lookup, each target once", await calls(), same([["Ideas", "Nowhere", "Twin", "Projects/Ideas"]]));
+  check("opening: one lookup, each target once", await calls(), same([["Ideas", "Nowhere", "Twin", "Projects/Ideas", "Only in the table"]]));
 
   for (const theme of ["light", "dark"]) {
     await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
@@ -112,7 +113,7 @@ async function main() {
     check(`${theme}: both keep the dotted underline`, drawn.filter((l) => !l.table).map((l) => l.line), (s) => s.length === 8 && s.every((x) => x === "dotted"));
     const table = drawn.filter((l) => l.table);
     // A table's links have a solid underline, as before #322.
-    check(`${theme}: in a table too`, table.map((l) => [l.text, l.missing, l.color, l.line]), same([["Ideas", false, accent, "solid"], ["Nowhere", true, missing, "solid"]]));
+    check(`${theme}: in a table too`, table.map((l) => [l.text, l.missing, l.color, l.line]), same([["Ideas", false, accent, "solid"], ["Nowhere", true, missing, "solid"], ["Only in the table", true, missing, "solid"]]));
     const marked = drawn.filter((l) => l.marked);
     const highlightText = await token("--highlight-text");
     check(
@@ -134,20 +135,20 @@ async function main() {
   // 4. Notes change: the link follows without reopening the note, and keeps its look until the answer.
   const before = (await calls()).length;
   await page.evaluate(() => void (window.vault.hold = new Promise((r) => (window.vault.release = r))));
-  await page.evaluate(async () => {
+  await page.evaluate(() => {
     window.vault.notes.add("nowhere");
     window.vault.notes.delete("ideas");
-    (await import("/src/lib/missingLinks.ts")).invalidateMissingLinks();
+    window.h.notesChanged();
   });
   await settle(200);
   check("while the answer is on its way the look stays", (await links()).filter((l) => !l.table && !l.marked).map((l) => l.missing), same([false, true, false, true, true, false]));
   await page.evaluate(() => { window.vault.release(); window.vault.hold = null; });
   await settle(200);
-  check("after notes changed: one more lookup, for everything in view", (await calls()).slice(before), same([["Ideas", "Nowhere", "Twin", "Projects/Ideas"]]));
+  check("after notes changed: one more lookup, for everything in view", (await calls()).slice(before), same([["Ideas", "Nowhere", "Twin", "Projects/Ideas", "Only in the table"]]));
   check(
     "a created note's link turns usual, a trashed note's link turns missing, tables included",
     (await links()).map((l) => [l.text, l.missing]),
-    same([["Ideas", true], ["Nowhere", false], ["Twin", false], ["Nowhere#Part", false], ["somewhere", false], ["Projects/Ideas", false], ["Nowhere", false], ["Ideas", true], ["Ideas", true], ["Nowhere", false]]),
+    same([["Ideas", true], ["Nowhere", false], ["Twin", false], ["Nowhere#Part", false], ["somewhere", false], ["Projects/Ideas", false], ["Nowhere", false], ["Ideas", true], ["Ideas", true], ["Nowhere", false], ["Only in the table", true]]),
   );
 
   // 5. Typing a new link: no lookup per keystroke, none for the half-typed name, one after the pause.
@@ -163,7 +164,23 @@ async function main() {
   check("after the pause, once the cursor left the link: one lookup for the new target only", (await calls()).slice(typed), same([["Fresh idea"]]));
   check("the typed link to a missing note has the missing look", (await links()).find((l) => l.text === "Fresh idea"), (l) => l && l.missing);
 
-  // 6. Scrolling in a long note asks only for what comes into view, and not again on the way back.
+  // 6. Editing a link: it keeps its look while the cursor is in it, and follows its new name after.
+  const edited = (await calls()).length;
+  const look = async () => (await links()).filter((l) => !l.table && !l.marked)[0];
+  // The first link is `[[Ideas]]`, missing since step 4. With the cursor at its end it becomes `[[Idea]]`, a note that exists.
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Home");
+  for (let i = 0; i < "An existing note [[Ideas".length; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Backspace");
+  await settle();
+  check("a link being renamed keeps its look, and is not looked up", [await look(), (await calls()).slice(edited)], ([l, c]) => l.text === "Idea" && l.missing && c.length === 0);
+  await page.keyboard.press("Control+End");
+  await settle();
+  check("once the cursor left, it has the look of its new name", await look(), (l) => l.text === "Idea" && !l.missing);
+
+  // 7. Scrolling in a long note asks only for what comes into view, and not again on the way back.
   const long = Array.from({ length: 400 }, (_, i) => `Line ${i} links to [[Note ${i}]].`).join("\n\n");
   await mount(long + "\n");
   const first = await calls();

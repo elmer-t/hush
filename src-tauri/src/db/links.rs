@@ -175,10 +175,10 @@ impl Vault {
 }
 
 /// The notes a link to a title can mean. Read through the `notes_title` index.
-const CANDIDATES: &str = "SELECT id, folder FROM notes WHERE title = ?1 AND deleted_at IS NULL ORDER BY id";
+const CANDIDATES_SQL: &str = "SELECT id, folder FROM notes WHERE title = ?1 AND deleted_at IS NULL ORDER BY id";
 
 pub(super) fn resolve(conn: &Connection, path: &str, title: &str) -> Result<Resolution> {
-    let mut stmt = conn.prepare_cached(CANDIDATES)?;
+    let mut stmt = conn.prepare_cached(CANDIDATES_SQL)?;
     let candidates: Vec<(i64, String)> =
         stmt.query_map([title], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let path = path.to_lowercase();
@@ -309,7 +309,7 @@ mod tests {
     fn candidates_are_read_through_the_title_index() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
-        let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {CANDIDATES}")).unwrap();
+        let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {CANDIDATES_SQL}")).unwrap();
         let mut rows = stmt.raw_query();
         let mut plan = Vec::new();
         while let Some(r) = rows.next().unwrap() {

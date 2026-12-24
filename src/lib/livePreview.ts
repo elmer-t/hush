@@ -15,7 +15,7 @@ import { blockHandlers } from "$lib/liveBlocks";
 import { liveBlocks, liveWidget } from "$lib/liveBlocksView";
 import { liveMermaid } from "$lib/liveMermaid";
 import { highlightMarkdown } from "$lib/highlightMark";
-import { MISSING_LINK_CLASS, missingLinksOf } from "$lib/missingLinkState";
+import { MISSING_LINK_CLASS, missingLinkLooks } from "$lib/missingLinkState";
 import { subSuperMarkdown } from "$lib/subSuper";
 import { wikilinkMarkdown } from "$lib/wikilink";
 
@@ -69,9 +69,9 @@ const inline = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       // The missing links are part of what is drawn (#322): an answer from the vault draws again.
-      const drawn =
-        syntaxTree(u.startState) !== syntaxTree(u.state) || missingLinksOf(u.startState) !== missingLinksOf(u.state);
-      if (u.docChanged || u.selectionSet || u.viewportChanged || drawn) {
+      const redraw =
+        syntaxTree(u.startState) !== syntaxTree(u.state) || missingLinkLooks(u.startState) !== missingLinkLooks(u.state);
+      if (u.docChanged || u.selectionSet || u.viewportChanged || redraw) {
         this.decorations = decorate(u.view);
       }
     }

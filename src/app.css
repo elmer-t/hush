@@ -32,7 +32,7 @@
   --muted: #64675f;
   --accent: #7a2b3a;
   --accent-text: #ffffff;
-  /* A link to a note that does not exist (#322): 4.5:1 on the page and on selected text. */
+  /* A link to a note that does not exist (#322): 4.5:1 on the page, cards, panels and selected text. */
   --link-missing: #7d6166;
   --accent-soft: #f4e6e6;
   --accent-soft-text: #5e1e2b;
@@ -262,7 +262,7 @@
     --accent: #e3a0ac;
     --accent-text: #2a0b12;
     --link-missing: #b3979c;
-  --accent-soft: #3a2127;
+    --accent-soft: #3a2127;
     --accent-soft-text: #f2c9d0;
     --selection: #35212a;
     --selection-text: #f2c9d0;

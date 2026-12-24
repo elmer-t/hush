@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { buildLive } from "$lib/liveDecorations";
 import { liveLanguage } from "$lib/livePreview";
-import { linkTargets, markTableLinks, MissingLinkTracker } from "$lib/missingLinks";
-import { missingLinksField, setMissingLinks } from "$lib/missingLinkState";
+import { linkTargets, MissingLinkTracker } from "$lib/missingLinks";
+import { markTableLinks, missingLinksField, setMissingLinks } from "$lib/missingLinkState";
 import { parsed } from "$lib/testing/parsed";
 
 /** A Live state for `doc` with the cursor at `^`, parsed in full. */
@@ -56,6 +56,63 @@ describe("the look of a wikilink", () => {
   it("is the usual one in an editor that does not look links up", () => {
     const state = parsed(EditorState.create({ doc: "[[Gone]] x", selection: { anchor: 10 }, extensions: [liveLanguage()] }));
     expect(buildLive(state, all(state)).filter((s) => s.kind === "mark").map((s) => s.kind === "mark" && s.class)).toEqual(["cm-live-wikilink"]);
+  });
+});
+
+describe("a link being edited", () => {
+  const MISSING = "cm-live-wikilink-missing";
+  /** The link texts drawn as missing in `state`. */
+  const missingIn = (state: EditorState) =>
+    buildLive(state, all(state))
+      .filter((s) => s.kind === "mark" && s.class.split(" ").includes(MISSING))
+      .map((s) => state.sliceDoc(s.from, (s as { to: number }).to));
+  const answer = (state: EditorState, missing: string[]) => parsed(state.update({ effects: setMissingLinks.of(new Set(missing)) }).state);
+  const cursor = (state: EditorState, at: number) => parsed(state.update({ selection: { anchor: at } }).state);
+  const type = (state: EditorState, at: number, insert: string, remove = 0) =>
+    parsed(state.update({ changes: { from: at, to: at + remove, insert }, selection: { anchor: at + insert.length } }).state);
+
+  it("keeps the missing look while its name is changed, until the cursor leaves", () => {
+    // "See [[Gone]] and [[Here]]. ": Gone is at 6..10.
+    let state = answer(stateOf("See [[Gone]] and [[Here]]. ^"), ["Gone"]);
+    state = cursor(state, 10);
+    expect(missingIn(state)).toEqual(["Gone"]);
+    state = type(state, 9, "", 1);
+    expect(missingIn(state)).toEqual(["Gon"]);
+    state = type(state, 9, "g");
+    expect(missingIn(state)).toEqual(["Gong"]);
+    // Outside the link, it goes by its name again: no answer for `Gong` yet.
+    state = cursor(state, state.doc.length);
+    expect(missingIn(state)).toEqual([]);
+  });
+
+  it("keeps the usual look while its name is changed into a missing one", () => {
+    let state = answer(stateOf("See [[Here]] and [[Gone]]. ^"), ["Gone", "Her"]);
+    state = cursor(state, 10);
+    state = type(state, 9, "", 1);
+    expect(missingIn(state)).toEqual(["Gone"]);
+    state = cursor(state, state.doc.length);
+    expect(missingIn(state)).toEqual(["Her", "Gone"]);
+  });
+
+  it("keeps its look when text is typed in front of it and when the vault answers meanwhile", () => {
+    let state = answer(stateOf("[[Gone]] and [[Here]]. ^"), ["Gone"]);
+    state = cursor(state, 0);
+    state = type(state, 0, "x");
+    expect(missingIn(state)).toEqual(["Gone"]);
+    state = answer(state, []);
+    expect(missingIn(state)).toEqual(["Gone"]);
+    state = cursor(state, state.doc.length);
+    expect(missingIn(state)).toEqual([]);
+  });
+
+  it("has the usual look when it is new", () => {
+    let state = answer(stateOf("Text ^"), ["New"]);
+    state = type(state, 5, "[[New]]");
+    expect(missingIn(state)).toEqual([]);
+    // The cursor leaves: `New` is known to be missing.
+    state = type(state, 12, " ");
+    state = type(state, 13, "x");
+    expect(missingIn(state)).toEqual(["New"]);
   });
 });
 
@@ -145,10 +202,11 @@ describe("looking targets up", () => {
     expect(changes).toEqual([["Gone", "Later"]]);
     await t.check(["Here", "Gone"]);
     expect(calls[1]).toEqual(["Here", "Gone"]);
-    // `Later` is out of view: its old answer is dropped, not kept as true.
-    expect(changes[1]).toEqual(["Here"]);
-    await t.check(["Later"]);
+    // `Later` is out of view: it keeps its look, and is asked for again when it comes into view.
+    expect(changes[1]).toEqual(["Here", "Later"]);
+    await t.check(["Here", "Later"]);
     expect(calls[2]).toEqual(["Later"]);
+    expect(changes.length).toBe(2);
   });
 
   it("splits a large batch, one call after the other", async () => {

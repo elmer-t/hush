@@ -4,8 +4,7 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { findBlocks, shownBlocks, tableCellPos, toggleTask, type LiveBlock } from "$lib/liveBlocks";
 import type { LiveWidget } from "$lib/liveDecorations";
 import { renderMarkdown } from "$lib/markdown";
-import { markTableLinks } from "$lib/missingLinks";
-import { missingLinksOf } from "$lib/missingLinkState";
+import { markTableLinks, missingLinksOf } from "$lib/missingLinkState";
 
 /**
  * The CodeMirror side of the Live editor's block elements (#135): widgets, the state field
