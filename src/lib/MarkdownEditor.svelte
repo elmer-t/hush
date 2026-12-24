@@ -23,6 +23,8 @@
   import { codeHighlighting, codeLanguage } from "$lib/codeHighlight";
   import { editorTheme, sourceHighlight, sourceTheme } from "$lib/editorTheme";
   import type { FindSpec } from "$lib/find";
+  import { closing } from "$lib/closing.svelte";
+  import ContextMenu, { type MenuItem } from "$lib/ContextMenu.svelte";
   import EditorScrollbar from "$lib/EditorScrollbar.svelte";
   import type { EditorMode } from "$lib/layout";
   import LinkBar from "$lib/LinkBar.svelte";
@@ -30,8 +32,10 @@
   import { frontmatterRange } from "$lib/liveDecorations";
   import { liveLinks } from "$lib/liveLinks";
   import { livePreview } from "$lib/livePreview";
-  import { spellCheck } from "$lib/spellCheck";
+  import { spellCheck, type Misspelled } from "$lib/spellCheck";
+  import { correct, spellMenu } from "$lib/spellMenu";
   import { spelling } from "$lib/spelling.svelte";
+  import { errorMessage } from "$lib/api";
   import { clampPosition, type NotePosition } from "$lib/notePositions";
 
   type Props = {
@@ -81,7 +85,57 @@
 
   // Spelling (#319), the same in both modes; none while it is off or no language is in use.
   const spellConfig = new Compartment();
-  const spellExtensions = (): Extension => (spelling.active.length > 0 ? spellCheck(spelling.results) : []);
+  const spellExtensions = (): Extension => (spelling.active.length > 0 ? [spellCheck(spelling.results), spellMenu(openSpellMenu)] : []);
+
+  /** The menu on a misspelled word (#320); `suggestions` is null while they are looked up. */
+  type SpellMenu = { word: Misspelled; x: number; y: number; suggestions: string[] | null };
+  const MAX_SUGGESTIONS = 5;
+  let menu = $state.raw<SpellMenu | null>(null);
+  let menuError = $state("");
+
+  function openSpellMenu(word: Misspelled, x: number, y: number) {
+    const opened: SpellMenu = { word, x, y, suggestions: null };
+    menu = opened;
+    menuError = "";
+    const answer = (suggestions: string[]) => {
+      // Late, when the menu closed or is on another word.
+      if (menu === opened) menu = { ...opened, suggestions };
+    };
+    spelling.suggest(word.word).then((found) => answer(found.slice(0, MAX_SUGGESTIONS)), () => answer([]));
+  }
+
+  function spellItems({ word, suggestions }: SpellMenu): MenuItem[] {
+    const corrections = (suggestions ?? []).map((text): MenuItem => ({
+      label: text,
+      icon: "check",
+      action: () => {
+        if (!view) return;
+        correct(view, word, text);
+        view.focus();
+      },
+    }));
+    return [
+      ...corrections,
+      { label: "Add to dictionary", icon: "plus", separated: true, action: () => void addWord(word.word) },
+      {
+        label: "Ignore until locked",
+        icon: "eye",
+        action: () => {
+          spelling.ignore(word.word);
+          view?.focus();
+        },
+      },
+    ];
+  }
+
+  async function addWord(word: string) {
+    view?.focus();
+    try {
+      await spelling.add(word);
+    } catch (e) {
+      menuError = `The word was not added: ${errorMessage(e)}`;
+    }
+  }
 
   // The find bar replaces CodeMirror's panel: Ctrl+F and Esc are handled by the note.
   const findKeys = searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Escape");
@@ -161,7 +215,12 @@
           search({ top: true, createPanel: () => ({ dom: document.createElement("div") }) }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...findKeys, indentWithTab]),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged) onchange(u.state.doc.toString());
+            if (u.docChanged) {
+              onchange(u.state.doc.toString());
+              // The word may be elsewhere now, or gone.
+              menu = null;
+              menuError = "";
+            }
             if (u.docChanged || u.selectionSet) u.view.requestMeasure(report);
             if (!searchPanelOpen(u.state)) return;
             const queryChanged = !getSearchQuery(u.state).eq(getSearchQuery(u.startState));
@@ -293,11 +352,39 @@
   {#if scroller}<EditorScrollbar {scroller} onshown={(shown) => (scrollbarShown = shown)} />{/if}
 </div>
 <LinkBar bind:this={linkBar} />
+{#if menu && !closing.hidden}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    label="Spelling of {menu.word.word}"
+    items={spellItems(menu)}
+    note={menu.suggestions === null ? "Looking for suggestions…" : menu.suggestions.length === 0 ? "No suggestions" : ""}
+    pending={menu.suggestions === null ? MAX_SUGGESTIONS : 0}
+    onclose={(refocus) => {
+      menu = null;
+      if (refocus) view?.focus();
+    }}
+  />
+{/if}
+{#if menuError}<p class="menu-error" role="alert">{menuError}</p>{/if}
 
 <style>
   .editor {
     position: relative;
     height: 100%;
+  }
+
+  .menu-error {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--raised);
+    color: var(--danger);
+    font-size: var(--fs-md);
   }
 
   /* The editor's own scrollbar takes the place of the native one (#243), which is hidden

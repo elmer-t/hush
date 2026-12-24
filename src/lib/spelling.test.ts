@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEYS } from "$lib/layout";
 
 const LANGUAGES = [{ id: "nl", name: "Dutch" }, { id: "en-US", name: "English (US)" }];
-const backend = vi.hoisted(() => ({ spellLanguages: vi.fn(), checkWords: vi.fn() }));
+const backend = vi.hoisted(() => ({ spellLanguages: vi.fn(), checkWords: vi.fn(), personalWords: vi.fn(), addPersonalWord: vi.fn(), removePersonalWord: vi.fn() }));
 vi.mock("$lib/api", () => ({ api: backend, errorMessage: String }));
 
 const data = new Map<string, string>();
@@ -21,6 +21,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) });
   backend.spellLanguages.mockReset().mockResolvedValue(LANGUAGES);
   backend.checkWords.mockReset().mockResolvedValue([]);
+  backend.personalWords.mockReset().mockResolvedValue([]);
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -79,5 +80,39 @@ describe("the spelling choices", () => {
     expect([spelling.active, spelling.error]).toEqual([[], "broken"]);
     await spelling.load();
     expect([spelling.active.length, spelling.error]).toEqual([2, ""]);
+  });
+});
+
+describe("the user's own words", () => {
+  it("come from the vault, and are not asked about", async () => {
+    backend.personalWords.mockResolvedValue(["Wantij"]);
+    expect((await start()).results.isRight("Wantij")).toBe(true);
+  });
+
+  it("are right once added, wrong again once removed, and have the note checked", async () => {
+    const spelling = await start();
+    backend.checkWords.mockResolvedValue(["fuot"]);
+    await spelling.results.request(["fuot"]);
+    let { revision } = spelling;
+    backend.addPersonalWord.mockResolvedValue(["fuot"]);
+    await spelling.add("fuot");
+    expect([spelling.results.isRight("fuot"), spelling.personal]).toEqual([true, ["fuot"]]);
+    expect(spelling.revision).toBeGreaterThan(revision);
+    ({ revision } = spelling);
+    backend.removePersonalWord.mockResolvedValue([]);
+    await spelling.remove("fuot");
+    expect([spelling.results.isRight("fuot"), spelling.personal]).toEqual([false, []]);
+    expect(spelling.revision).toBeGreaterThan(revision);
+  });
+
+  it("leaves out the ignored ones, which only last until the reload on lock", async () => {
+    const spelling = await start();
+    spelling.ignore("fuot");
+    expect([spelling.results.isRight("fuot"), spelling.personal]).toEqual([true, []]);
+    backend.addPersonalWord.mockResolvedValue(["Wantij"]);
+    await spelling.add("Wantij");
+    expect(spelling.results.isRight("fuot")).toBe(true);
+    expect((await start()).results.isRight("fuot")).toBeUndefined();
+    expect([...data.values()].join()).not.toContain("fuot");
   });
 });
