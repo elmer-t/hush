@@ -1,5 +1,6 @@
 // Typed wrappers around the Rust commands. The backend owns all vault access.
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { withDamageHint } from "$lib/damageHint";
 import { startup, type ShownTimings } from "$lib/startup";
 import type { FrontendTimings } from "$lib/closing.svelte";
 import type { FolderSize } from "$lib/folderTree";
@@ -213,6 +214,26 @@ export const VAULT_UPGRADE_EVENT = "vault-upgrade";
 /** `step`: which upgrade is running, so the unlock screen can say what it does. `done`
  * and `total` count notes, or for `listIndexes` the indexes built. */
 export type VaultUpgrade = { step: "searchIndex" | "folderSizes" | "listIndexes"; done: number; total: number };
+/** Emitted while `checkVault` runs. `total` is 0 for a step that can't say how far it is. */
+export const VAULT_CHECK_EVENT = "vault-check";
+export type CheckStep = "pages" | "notes" | "structure" | "searchIndex";
+export type CheckProgress = { step: CheckStep; done: number; total: number };
+/** Mirrors `db::VaultCheck`: the problems found per part; `skipped` parts did not run. */
+export type VaultCheck = {
+  verdict: "healthy" | "searchIndex" | "damaged";
+  stopped: boolean;
+  skipped: CheckStep[];
+  notesRead: number;
+  notesTotal: number;
+  pages: string[];
+  notes: string[];
+  structure: string[];
+  searchIndex: string[];
+  millis: number;
+};
+/** Emitted with a `VaultUpgrade` (notes indexed) while `rebuildSearchIndex` runs. */
+export const VAULT_REBUILD_EVENT = "vault-rebuild";
+export type Rebuilt = { notes: number; millis: number };
 export const HIGHLIGHT_START = "\u0002";
 export const HIGHLIGHT_END = "\u0003";
 
@@ -349,6 +370,12 @@ export const api = {
   vaultSpace: () => invoke<VaultSpace>("vault_space"),
   /** Holds the vault until done: minutes on a large vault. */
   compactVault: () => invoke<Compacted>("compact_vault"),
+  /** Reads the whole vault and says what is damaged; changes nothing. */
+  checkVault: () => invoke<VaultCheck>("check_vault"),
+  /** Rebuilds the search index from the notes; `null` when it was stopped. */
+  rebuildSearchIndex: () => invoke<Rebuilt | null>("rebuild_search_index"),
+  /** Stops a running check or rebuild. */
+  stopVaultTask: () => invoke<void>("stop_vault_task"),
 
   folders: () => invoke<string[]>("folders"),
   /** Each folder's own byte total (not its subfolders'), apart from `folders` so a save
@@ -783,7 +810,7 @@ export function isApiError(e: unknown): e is ApiError {
 export function errorMessage(e: unknown): string {
   if (isApiError(e)) {
     const message = e.message;
-    return message.charAt(0).toUpperCase() + message.slice(1) + ".";
+    return withDamageHint(e.kind, message.charAt(0).toUpperCase() + message.slice(1) + ".");
   }
   return String(e);
 }

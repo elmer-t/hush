@@ -6,15 +6,22 @@
     api,
     errorMessage,
     GPU_STATUS_EVENT,
+    VAULT_CHECK_EVENT,
+    VAULT_REBUILD_EVENT,
+    type CheckProgress,
     type Compacted,
     type GpuStatus,
     type MemorySecurity,
+    type Rebuilt,
     type ThemeState,
+    type VaultCheck,
     type VaultIcon,
     type VaultSpace,
+    type VaultUpgrade,
   } from "$lib/api";
   import { chooseNoTheme, tryTheme, userTheme } from "$lib/userTheme.svelte";
   import { compactNote, elapsedText } from "$lib/compact";
+  import { checkParts, checkStepText, checkSummary, partStateText, rebuildStepText } from "$lib/vaultCheck";
   import { formatSize } from "$lib/size";
   import { gpuText } from "$lib/gpu";
   import { licenceSummary } from "$lib/notices";
@@ -157,6 +164,19 @@
   let compacted = $state<Compacted | null>(null);
   let compactError = $state("");
   let compactDialog = $state<HTMLDialogElement>();
+
+  // Check and repair (#333). One task at a time holds the vault, like compacting.
+  let task = $state<"check" | "rebuild" | null>(null);
+  let taskStarted = $state(0);
+  let taskNow = $state(0);
+  let taskStopping = $state(false);
+  let taskDialog = $state<HTMLDialogElement>();
+  let checkProgress = $state<CheckProgress | null>(null);
+  let rebuildProgress = $state<VaultUpgrade | null>(null);
+  let checked = $state<VaultCheck | null>(null);
+  let rebuilt = $state<Rebuilt | null>(null);
+  let rebuildStopped = $state(false);
+  let repairError = $state("");
 
   let author = $state("");
   let authorStatus = $state("");
@@ -350,6 +370,57 @@
     } catch (err) {
       restoreError = errorMessage(err);
       restorePosition = !restorePosition;
+    }
+  }
+
+  /**
+   * Runs a check or a rebuild behind a modal dialog, as `compact` does: the backend
+   * holds the vault until it is done or stopped.
+   */
+  async function runTask(kind: "check" | "rebuild") {
+    repairError = "";
+    rebuildStopped = false;
+    if (kind === "check") checked = null;
+    else rebuilt = null;
+    checkProgress = rebuildProgress = null;
+    taskStopping = false;
+    task = kind;
+    taskStarted = taskNow = Date.now();
+    const ticker = setInterval(() => (taskNow = Date.now()), 1000);
+    const unlisten =
+      kind === "check"
+        ? listen<CheckProgress>(VAULT_CHECK_EVENT, (e) => (checkProgress = e.payload))
+        : listen<VaultUpgrade>(VAULT_REBUILD_EVENT, (e) => (rebuildProgress = e.payload));
+    oncompacting?.(true);
+    await tick();
+    taskDialog?.showModal();
+    try {
+      if (kind === "check") {
+        checked = await api.checkVault();
+      } else {
+        rebuilt = await api.rebuildSearchIndex();
+        rebuildStopped = rebuilt === null;
+        // The last check describes the index as it was.
+        if (rebuilt) checked = null;
+      }
+    } catch (err) {
+      repairError = errorMessage(err);
+    } finally {
+      clearInterval(ticker);
+      void unlisten.then((stop) => stop());
+      taskDialog?.close();
+      task = null;
+      oncompacting?.(false);
+      await loadSpace();
+    }
+  }
+
+  async function stopTask() {
+    taskStopping = true;
+    try {
+      await api.stopVaultTask();
+    } catch (err) {
+      repairError = errorMessage(err);
     }
   }
 
@@ -757,6 +828,58 @@
           </button>
         </div>
       </div>
+      <div class="card repair">
+        <h3>Check and repair</h3>
+        <p class="muted">
+          Checking reads the whole vault file and says whether it is damaged and where. It changes nothing in the
+          vault.
+        </p>
+        <p class="muted">
+          The search index is made from your notes. Rebuilding it empties the index and fills it from the notes again;
+          no note is changed. It needs free disk space of about the size of all your note text. If it is stopped or
+          fails, the index stays as it was.
+        </p>
+        <p class="muted">
+          Both can take a long time on a large vault, and Hush can't be used meanwhile. Make a copy of the vault file
+          with Hush closed before you repair a damaged vault.
+        </p>
+        {#if checked}
+          <p role="status" class:error={checked.verdict !== "healthy"}>{checkSummary(checked)}</p>
+          <dl class="parts">
+            {#each checkParts(checked) as part (part.step)}
+              <div>
+                <dt>{part.label}</dt>
+                <dd class:error={part.state === "problems"} class:muted={part.state === "skipped"}>
+                  {partStateText(part)}
+                </dd>
+                {#if part.problems.length}
+                  <dd class="problems">
+                    <ul>
+                      {#each part.problems as problem, i (i)}<li>{problem}</li>{/each}
+                    </ul>
+                  </dd>
+                {/if}
+              </div>
+            {/each}
+          </dl>
+          <p class="muted">Checked in {elapsedText(checked.millis)}.</p>
+        {/if}
+        {#if rebuilt}
+          <p role="status">
+            Search index rebuilt from {rebuilt.notes.toLocaleString("en-US")} notes in {elapsedText(rebuilt.millis)}.
+          </p>
+        {/if}
+        {#if rebuildStopped}<p role="status">Rebuilding was stopped. The search index is as it was.</p>{/if}
+        {#if repairError}<p class="error" role="alert">{repairError}</p>{/if}
+        <div class="actions">
+          <button class="primary" onclick={() => runTask("check")} disabled={task !== null || compacting}>
+            Check vault
+          </button>
+          <button onclick={() => runTask("rebuild")} disabled={task !== null || compacting}>
+            Rebuild search index
+          </button>
+        </div>
+      </div>
     </section>
 
     <section data-hush="settings-section" id="settings-about" aria-labelledby="settings-about-h">
@@ -815,6 +938,30 @@
     This can take several minutes on a large vault. The vault won't lock in the meantime. If Hush is closed, the
     vault stays as it was.
   </p>
+</dialog>
+
+<!-- As above; Stop is the only thing in it. -->
+<dialog data-hush="dialog"
+  class="compacting"
+  bind:this={taskDialog}
+  aria-labelledby="task-title"
+  aria-busy="true"
+  oncancel={(e) => e.preventDefault()}
+>
+  <h2 id="task-title">{task === "rebuild" ? "Rebuilding the search index…" : "Checking the vault…"}</h2>
+  <p class="elapsed" role="timer" aria-live="off">{elapsedText(taskNow - taskStarted)}</p>
+  <p role="status">{task === "rebuild" ? rebuildStepText(rebuildProgress) : checkStepText(checkProgress)}</p>
+  <p class="muted">
+    {#if task === "rebuild"}
+      The vault won't lock in the meantime. If it is stopped or Hush is closed, the search index stays as it was.
+    {:else}
+      The vault won't lock in the meantime. Nothing in the vault is changed. A step without a count can take many
+      minutes on a large vault.
+    {/if}
+  </p>
+  <div class="actions centre">
+    <button onclick={stopTask} disabled={taskStopping}>{taskStopping ? "Stopping…" : "Stop"}</button>
+  </div>
 </dialog>
 
 <style>
@@ -1023,6 +1170,43 @@
     margin: 0;
     font-size: var(--fs-lg);
     font-variant-numeric: tabular-nums;
+  }
+
+  .parts {
+    display: grid;
+    gap: 8px;
+    margin: 12px 0;
+  }
+
+  .parts div {
+    display: grid;
+    grid-template-columns: minmax(0, 14em) minmax(0, 1fr);
+    gap: 2px 12px;
+  }
+
+  .parts dt {
+    color: var(--muted);
+  }
+
+  .parts dd {
+    margin: 0;
+  }
+
+  .parts .problems {
+    grid-column: 1 / -1;
+    font-family: var(--mono);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .parts ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+  }
+
+  .actions.centre {
+    justify-content: center;
+    margin-top: 16px;
   }
 
   dialog.compacting {

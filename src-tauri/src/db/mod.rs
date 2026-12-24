@@ -16,6 +16,7 @@ mod positions;
 mod readme;
 mod reasons;
 mod recent;
+mod repair;
 mod retag;
 mod review;
 mod rules;
@@ -57,6 +58,7 @@ pub use recent::{
     DEFAULT_RECENT_OPENED_COUNT, LAST_OPENED_SETTING, MAX_RECENT_OPENED_COUNT, RECENT_OPENED_COUNT_SETTING,
     RECENT_OPENED_SETTING,
 };
+pub use repair::{CheckProgress, CheckStep, CheckVerdict, Rebuilt, VaultCheck};
 pub use retag::{RetagEnd, RetagPage, TAG_RULES_PROGRESS_SETTING, TAG_RULES_SETTING};
 pub use review::{REVIEW_MIN_PROBABILITY, ReviewNote, ReviewOrder, SuggestionReview, review_min_score, sort_review};
 pub use schema::{Upgrade, UpgradeStep};
@@ -110,6 +112,8 @@ pub enum Error {
     InvalidThreshold,
     #[error("not enough free disk space to compact the vault: it needs {} free on the vault's drive, and {} is free", compact::byte_text(*.needed), compact::byte_text(*.available))]
     NotEnoughDiskSpace { needed: u64, available: u64 },
+    #[error("not enough free disk space to rebuild the search index: it needs {} free on the vault's drive, and {} is free", compact::byte_text(*.needed), compact::byte_text(*.available))]
+    RebuildDiskSpace { needed: u64, available: u64 },
     #[error("not enough free disk space to upgrade the vault. Nothing was changed: free up space on the vault's drive and unlock again")]
     UpgradeDiskFull,
     #[error("could not check the free disk space: {0}")]

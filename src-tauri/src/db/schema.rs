@@ -409,8 +409,9 @@ pub struct Upgrade {
     pub total: usize,
 }
 
-/// Indexes every note, trashed ones too (as the triggers do), in batches.
-fn fill_fts(tx: &Connection, progress: &mut dyn FnMut(Upgrade)) -> Result<()> {
+/// Indexes every note, trashed ones too (as the triggers do), in batches. `stop` is asked
+/// before each batch; the caller rolls back when it stopped.
+pub(super) fn fill_fts(tx: &Connection, progress: &mut dyn FnMut(Upgrade), stop: &mut dyn FnMut() -> bool) -> Result<()> {
     let total: i64 = tx.query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
     let mut stmt = tx.prepare(
         "INSERT INTO notes_fts(rowid, title, body)
@@ -421,6 +422,9 @@ fn fill_fts(tx: &Connection, progress: &mut dyn FnMut(Upgrade)) -> Result<()> {
     let report = |done| Upgrade { step: UpgradeStep::SearchIndex, done, total: total as usize };
     progress(report(done));
     loop {
+        if stop() {
+            break;
+        }
         let Some(next) = last.query_row(params![after, FTS_FILL_BATCH], |r| r.get::<_, Option<i64>>(0))? else { break };
         done += stmt.execute(params![after, FTS_FILL_BATCH])?;
         after = next;
@@ -512,7 +516,7 @@ fn apply_migrations(conn: &mut Connection, version: usize, progress: &mut dyn Fn
             rules::write_rules(&tx, &Rule::defaults())?;
         }
         if i + 1 == FTS_REFILL_VERSION {
-            fill_fts(&tx, progress)?;
+            fill_fts(&tx, progress, &mut || false)?;
         }
         if i + 1 == FOLDER_SIZES_VERSION {
             fill_folder_sizes(&tx, progress)?;

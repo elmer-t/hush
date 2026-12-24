@@ -50,6 +50,10 @@ pub struct Session {
     compacting: AtomicBool,
     /// Interrupts the compaction running on the open vault, for [`Session::cancel_compaction`].
     running_compaction: Mutex<Option<rusqlite::InterruptHandle>>,
+    /// Set by [`Session::cancel_compaction`] until the next [`Session::compact`] starts:
+    /// an interrupt only stops a statement that is running, so work done in batches
+    /// asks this between them (see [`Session::compaction_cancelled`]).
+    compaction_cancelled: AtomicBool,
     /// Foreground callers (the UI's commands) waiting for the vault right now. `Mutex`
     /// is not fair: a background job that releases the vault and takes it again a
     /// moment later can keep a waiting command out for as long as it keeps going, so
@@ -456,6 +460,7 @@ impl Session {
             }
         }
         let _done = Done(&self.compacting);
+        self.compaction_cancelled.store(false, Ordering::SeqCst);
         let mut guard = self.guard();
         let unlocked = guard.as_mut().ok_or(SessionError::Locked)?;
         self.mark_active();
@@ -466,9 +471,16 @@ impl Session {
         Ok(result?)
     }
 
+    /// Whether the running [`Session::compact`] was asked to stop. A vault check and a
+    /// search index rebuild run through it too and ask this between batches.
+    pub fn compaction_cancelled(&self) -> bool {
+        self.compaction_cancelled.load(Ordering::SeqCst)
+    }
+
     /// Stops a running compaction; the vault stays as it was before it started. For
     /// quitting the app, which shouldn't wait minutes for it. Auto-lock never does this.
     pub fn cancel_compaction(&self) {
+        self.compaction_cancelled.store(true, Ordering::SeqCst);
         if let Some(handle) = self.running_compaction.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             handle.interrupt();
         }
