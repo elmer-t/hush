@@ -15,6 +15,7 @@ import { blockHandlers } from "$lib/liveBlocks";
 import { liveBlocks, liveWidget } from "$lib/liveBlocksView";
 import { liveMermaid } from "$lib/liveMermaid";
 import { highlightMarkdown } from "$lib/highlightMark";
+import { MISSING_LINK_CLASS, missingLinksOf } from "$lib/missingLinkState";
 import { subSuperMarkdown } from "$lib/subSuper";
 import { wikilinkMarkdown } from "$lib/wikilink";
 
@@ -67,7 +68,10 @@ const inline = ViewPlugin.fromClass(
       this.decorations = decorate(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.selectionSet || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
+      // The missing links are part of what is drawn (#322): an answer from the vault draws again.
+      const drawn =
+        syntaxTree(u.startState) !== syntaxTree(u.state) || missingLinksOf(u.startState) !== missingLinksOf(u.state);
+      if (u.docChanged || u.selectionSet || u.viewportChanged || drawn) {
         this.decorations = decorate(u.view);
       }
     }
@@ -178,6 +182,11 @@ const theme = EditorView.theme({
     textUnderlineOffset: "3px",
   },
   ".cm-live-wikilink": { textDecorationStyle: "dotted" },
+  // A link to a note that does not exist (#322): dimmed, the underline as it was. In a table
+  // the link is an `<a>`, which `.cm-live-table a` colours. In a highlight no dimmed colour
+  // reaches 4.5:1, so there it takes the highlight's text colour.
+  [`.${MISSING_LINK_CLASS}, .cm-live-table a.${MISSING_LINK_CLASS}`]: { color: "var(--link-missing)" },
+  [`.cm-live-mark .${MISSING_LINK_CLASS}, .cm-live-table mark a.${MISSING_LINK_CLASS}`]: { color: "inherit" },
   ".cm-live-syntax": { color: "var(--muted)", fontStyle: "normal", fontWeight: "normal" },
   ".cm-live-code .cm-live-syntax": { fontFamily: "var(--mono)" },
   ".cm-live-properties": {

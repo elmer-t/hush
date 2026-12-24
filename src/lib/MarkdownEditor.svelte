@@ -20,6 +20,7 @@
     SearchQuery,
     setSearchQuery,
   } from "@codemirror/search";
+  import { api } from "$lib/api";
   import { codeHighlighting, codeLanguage } from "$lib/codeHighlight";
   import { editorTheme, sourceHighlight, sourceTheme } from "$lib/editorTheme";
   import type { FindSpec } from "$lib/find";
@@ -30,6 +31,7 @@
   import { frontmatterRange } from "$lib/liveDecorations";
   import { liveLinks } from "$lib/liveLinks";
   import { livePreview } from "$lib/livePreview";
+  import { missingLinks } from "$lib/missingLinks";
   import { clampPosition, type NotePosition } from "$lib/notePositions";
 
   type Props = {
@@ -57,6 +59,9 @@
     reset: () => linkBar?.reset(),
   });
 
+  // Links to notes that do not exist look different in Live (#322).
+  const missing = missingLinks(api.missingLinks);
+
   let host: HTMLDivElement;
   let view: EditorView | undefined;
   // The editor's scrolling element, once there is one, for its scrollbar (#243).
@@ -67,7 +72,7 @@
   const modeConfig = new Compartment();
   const modeExtensions = (m: EditorMode): Extension =>
     m === "live"
-      ? [livePreview(), links]
+      ? [livePreview(), links, missing]
       : [
           highlightActiveLine(),
           markdown({ base: markdownLanguage, codeLanguages: codeLanguage }),

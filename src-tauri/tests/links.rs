@@ -236,3 +236,39 @@ fn reasons_for_a_note_that_is_not_there_are_all_empty() {
     let reasons = vault.relation_reasons(999, &[b, 5]).unwrap();
     assert_eq!(reasons, vec![hush_lib::db::Reasons::default(); 2]);
 }
+
+#[test]
+fn missing_links_names_the_targets_no_note_answers_to() {
+    let (_dir, mut vault) = common::vault();
+    vault.create_note("archive/2019", "Index", "").unwrap();
+    vault.create_note("misc", "Index", "").unwrap();
+    vault.create_note("misc", "Unique", "").unwrap();
+    let gone = vault.create_note("", "Gone", "").unwrap();
+    vault.trash_note(gone).unwrap();
+
+    let ask = |targets: &[&str]| {
+        let targets: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+        vault.missing_links(&targets).unwrap()
+    };
+    // A unique note, in another case, by path, and with `.md`: all there.
+    assert_eq!(ask(&["Unique", "uNIQUE", "misc/unique", "archive/2019/Index.md"]), Vec::<String>::new());
+    // More than one match is a note to choose, not a missing one.
+    assert_eq!(ask(&["Index"]), Vec::<String>::new());
+    // No such title, no such folder for the title, and a note in the trash.
+    assert_eq!(ask(&["Nope", "Unique", "nowhere/Index", "Gone"]), ["Nope", "nowhere/Index", "Gone"]);
+    // The answer keeps the spelling and the order asked, once per spelling.
+    assert_eq!(ask(&["nope", "Nope", "nope"]), ["nope", "Nope"]);
+    assert_eq!(ask(&[]), Vec::<String>::new());
+}
+
+#[test]
+fn a_restored_or_created_note_is_no_longer_missing() {
+    let (_dir, mut vault) = common::vault();
+    let plan = vault.create_note("", "Plan", "").unwrap();
+    let targets = ["Plan".to_string(), "Later".to_string()];
+    vault.trash_note(plan).unwrap();
+    assert_eq!(vault.missing_links(&targets).unwrap(), ["Plan", "Later"]);
+    vault.restore_note(plan).unwrap();
+    vault.create_note("", "Later", "").unwrap();
+    assert_eq!(vault.missing_links(&targets).unwrap(), Vec::<String>::new());
+}

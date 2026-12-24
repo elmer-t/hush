@@ -1,4 +1,4 @@
-// Loaded by scripts/check-mermaid.cjs and scripts/check-link-bar.cjs through the Vite dev
+// Loaded by scripts/check-mermaid.cjs, check-link-bar.cjs and check-missing-links.cjs through the Vite dev
 // server: mounts the Live editor alone, outside the app. Nothing in the app imports it, so it
 // is not in the build.
 import "../../app.css";

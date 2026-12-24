@@ -58,6 +58,21 @@ impl Vault {
         self.outgoing(&path, &title)
     }
 
+    /// The `targets` (link text as [`Vault::resolve_link`] takes it) that resolve to no
+    /// note, in the order and spelling given, each once. A target matching several
+    /// notes is not missing. One read of the title index per target, so the cost
+    /// follows the number of targets and not the size of the vault.
+    pub fn missing_links(&self, targets: &[String]) -> Result<Vec<String>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut missing = Vec::new();
+        for target in targets {
+            if seen.insert(target.as_str()) && self.resolve_link(target)? == Resolution::Missing {
+                missing.push(target.clone());
+            }
+        }
+        Ok(missing)
+    }
+
     fn outgoing(&self, path: &str, title: &str) -> Result<OutgoingLink> {
         let resolution = resolve(&self.conn, path, title)?;
         let ids = match &resolution {
@@ -159,8 +174,11 @@ impl Vault {
     }
 }
 
+/// The notes a link to a title can mean. Read through the `notes_title` index.
+const CANDIDATES: &str = "SELECT id, folder FROM notes WHERE title = ?1 AND deleted_at IS NULL ORDER BY id";
+
 pub(super) fn resolve(conn: &Connection, path: &str, title: &str) -> Result<Resolution> {
-    let mut stmt = conn.prepare_cached("SELECT id, folder FROM notes WHERE title = ?1 AND deleted_at IS NULL ORDER BY id")?;
+    let mut stmt = conn.prepare_cached(CANDIDATES)?;
     let candidates: Vec<(i64, String)> =
         stmt.query_map([title], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let path = path.to_lowercase();
@@ -279,4 +297,26 @@ fn rewrite_links(conn: &Connection, id: i64, subs: &[(String, String, String)]) 
     }
     conn.execute("UPDATE notes SET body = ?2, updated_at = ?3 WHERE id = ?1", params![id, new_body, now_ms()])?;
     derive(conn, id, &new_body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Resolving a link must not walk the notes: Elmer's vault has 800,000 of them, and
+    /// the Live editor resolves every link in view (#322).
+    #[test]
+    fn candidates_are_read_through_the_title_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::create(&dir.path().join("v.hush"), "test passphrase").unwrap();
+        let mut stmt = vault.conn.prepare(&format!("EXPLAIN QUERY PLAN {CANDIDATES}")).unwrap();
+        let mut rows = stmt.raw_query();
+        let mut plan = Vec::new();
+        while let Some(r) = rows.next().unwrap() {
+            plan.push(r.get::<_, String>(3).unwrap());
+        }
+        let plan = plan.join("\n");
+        assert!(plan.contains("SEARCH notes USING INDEX notes_title (title=?)"), "{plan}");
+        assert!(!plan.contains("SCAN"), "{plan}");
+    }
 }

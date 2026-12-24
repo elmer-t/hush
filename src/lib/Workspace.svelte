@@ -15,6 +15,7 @@
   } from "$lib/api";
   import { confirmFolderTrash, confirmTrash } from "$lib/confirmTrash";
   import { findNote, rebase } from "$lib/explorer.svelte";
+  import { invalidateMissingLinks } from "$lib/missingLinks";
   import { model, watchModel } from "$lib/modelStatus.svelte";
   import Activity from "$lib/Activity.svelte";
   import Icon from "$lib/Icon.svelte";
@@ -96,6 +97,8 @@
   let collapsed = $state<DetailsSection[]>([]);
   // Bumped when the open note was saved or other notes changed, so the links panels and
   // the related notes' reasons are read again.
+  // Where notes come or go, or change name or folder, `invalidateMissingLinks()` goes with
+  // it: the open note's links to them are looked up again (#322).
   let linksRevision = $state(0);
   // The chooser a clicked ambiguous or unresolved link opens.
   let linkMenu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
@@ -558,6 +561,7 @@
       await sidebar?.refresh([note.note.folder]);
       show(note, false);
       linksRevision++;
+      invalidateMissingLinks();
     } catch (e) {
       error = errorMessage(e);
     }
@@ -617,6 +621,7 @@
     await editor?.flush();
     try {
       const note = await api.createNote(folder);
+      invalidateMissingLinks();
       await sidebar?.refresh([note.note.folder]);
       show(note, true);
     } catch (e) {
@@ -637,6 +642,7 @@
     // A move changes both the old and the new folder.
     const changed = [fresh.note.folder];
     linksRevision++;
+    invalidateMissingLinks();
     if (summary?.id === fresh.note.id) {
       changed.push(summary.folder);
       summary = fresh.note;
@@ -648,6 +654,7 @@
   async function restored(note: OpenedNote) {
     // Restored notes can be gone back to again.
     gone = new Set();
+    invalidateMissingLinks();
     await sidebar?.refresh();
     show(note, false);
   }
@@ -674,6 +681,7 @@
     error = "";
     // Links may have been rewritten, or their notes trashed.
     linksRevision++;
+    invalidateMissingLinks();
     await sidebar?.refresh([...sources, folder]);
     // Reopen, so its folder field and any rewritten links are current.
     if (open !== null) {
@@ -701,6 +709,7 @@
     error = "";
     // Links may have been rewritten, or their notes trashed.
     linksRevision++;
+    invalidateMissingLinks();
     await sidebar?.folderMoved(from, moved);
     if (open !== null) {
       try {
@@ -826,6 +835,7 @@
     error = "";
     // Links may have been rewritten, or their notes trashed.
     linksRevision++;
+    invalidateMissingLinks();
     if (open !== null) opened = summary = meta = null;
     gone = new Set([...gone, ...ids]);
     void loadTrashCount();
@@ -854,6 +864,7 @@
     error = "";
     // Links may have been rewritten, or their notes trashed.
     linksRevision++;
+    invalidateMissingLinks();
     if (open !== null) opened = summary = meta = null;
     void loadTrashCount();
     return true;
@@ -861,6 +872,7 @@
 
   async function restoredFolder() {
     gone = new Set();
+    invalidateMissingLinks();
     await sidebar?.refresh();
   }
 
@@ -868,6 +880,7 @@
     const changed = summary?.id === id ? [summary.folder] : [];
     if (opened?.note.id === id) opened = summary = meta = null;
     gone = new Set(gone).add(id);
+    invalidateMissingLinks();
     void loadTrashCount();
     await sidebar?.refresh(changed);
   }
@@ -1023,7 +1036,12 @@
   <main>
     {#if error}<p class="callout danger banner" role="alert"><Icon name="alert" />{error}</p>{/if}
     {#if importOpened}
-      <div class="page" hidden={view !== "import"}><Import onimported={() => sidebar?.refresh("all")} /></div>
+      <div class="page" hidden={view !== "import"}><Import
+          onimported={() => {
+            invalidateMissingLinks();
+            return sidebar?.refresh("all");
+          }}
+        /></div>
     {/if}
     {#if view === "settings"}
       <div class="page"><Settings onreviewtag={reviewTag} oncompacting={compactingChanged} onvaulticon={(icon) => (vaultIcon = icon)} /></div>

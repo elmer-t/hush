@@ -4,6 +4,8 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { findBlocks, shownBlocks, tableCellPos, toggleTask, type LiveBlock } from "$lib/liveBlocks";
 import type { LiveWidget } from "$lib/liveDecorations";
 import { renderMarkdown } from "$lib/markdown";
+import { markTableLinks } from "$lib/missingLinks";
+import { missingLinksOf } from "$lib/missingLinkState";
 
 /**
  * The CodeMirror side of the Live editor's block elements (#135): widgets, the state field
@@ -133,6 +135,8 @@ class BlockWidget extends WidgetType {
       dom.append(content);
       // Links in the table are Live links (#137): the link handler opens them and shows the bar.
       for (const a of dom.querySelectorAll("a")) a.classList.add(a.classList.contains("wikilink") ? "cm-live-wikilink" : "cm-live-link");
+      // A table drawn after the vault's answer has the missing look from the start (#322).
+      markTableLinks(dom, missingLinksOf(view.state));
     } else {
       dom.className = this.block ? "cm-live-image-block" : "cm-live-image";
       // The image's paragraph, unwrapped.

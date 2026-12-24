@@ -248,6 +248,7 @@ pub fn run() {
             commands::links::backlinks,
             commands::links::outgoing_links,
             commands::links::resolve_link,
+            commands::links::missing_links,
             commands::links::create_linked_note,
             commands::links::collapsed_sections,
             commands::links::set_section_collapsed,
