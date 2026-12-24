@@ -96,6 +96,8 @@ mod tests {
             "IBM Plex Mono",
             "Source Serif 4",
             "bge-small-en-v1.5",
+            "OpenTaal",
+            "SCOWL",
         ] {
             assert!(NOTICES.contains(component), "{component} is missing from {NOTICES_FILE}");
         }

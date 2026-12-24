@@ -21,6 +21,7 @@
     "targets": "all",
     "resources": {
       "models/*": "models/",
+      "dictionaries/*": "dictionaries/",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
     },
     "icon": [
