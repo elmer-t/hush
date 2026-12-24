@@ -52,6 +52,8 @@
   --mark-current-text: #1a1b19;
   --highlight: #d3efcf;
   --highlight-text: #1a1b19;
+  /* The wavy line under a misspelled word (#319): 3:1 or more on every background a word can have. */
+  --misspelled: #b3261e;
   --callout-blue: #1b5a85;
   --callout-purple: #5a44a8;
   --vault-red: #b3261e;
@@ -207,6 +209,7 @@
   --mark-current-text: #1a1b19;
   --highlight: #2c5233;
   --highlight-text: #e6f4e3;
+  --misspelled: #ff8a80;
   --callout-blue: #88c0e8;
   --callout-purple: #bcaef2;
   --vault-red: #ff8a80;
@@ -275,6 +278,7 @@
     --mark-current-text: #1a1b19;
     --highlight: #2c5233;
     --highlight-text: #e6f4e3;
+    --misspelled: #ff8a80;
     --callout-blue: #88c0e8;
     --callout-purple: #bcaef2;
     --vault-red: #ff8a80;

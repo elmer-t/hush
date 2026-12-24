@@ -30,6 +30,8 @@
   import { frontmatterRange } from "$lib/liveDecorations";
   import { liveLinks } from "$lib/liveLinks";
   import { livePreview } from "$lib/livePreview";
+  import { spellCheck } from "$lib/spellCheck";
+  import { spelling } from "$lib/spelling.svelte";
   import { clampPosition, type NotePosition } from "$lib/notePositions";
 
   type Props = {
@@ -77,6 +79,10 @@
           sourceTheme,
         ];
 
+  // Spelling (#319), the same in both modes; none while it is off or no language is in use.
+  const spellConfig = new Compartment();
+  const spellExtensions = (): Extension => (spelling.active.length > 0 ? spellCheck(spelling.results) : []);
+
   // The find bar replaces CodeMirror's panel: Ctrl+F and Esc are handled by the note.
   const findKeys = searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Escape");
 
@@ -114,6 +120,7 @@
   }
 
   onMount(() => {
+    void spelling.load();
     // Split as the editor does, so offsets are clamped to its length: it counts a CRLF as one.
     const initial = Text.of(untrack(() => doc).split(/\r\n?|\n/));
     let restored = untrack(() => position && clampPosition(position, initial.length));
@@ -150,6 +157,7 @@
           EditorView.lineWrapping,
           modeConfig.of(modeExtensions(shownMode)),
           editorTheme,
+          spellConfig.of(untrack(spellExtensions)),
           search({ top: true, createPanel: () => ({ dom: document.createElement("div") }) }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...findKeys, indentWithTab]),
           EditorView.updateListener.of((u) => {
@@ -189,6 +197,14 @@
         effects: [modeConfig.reconfigure(modeExtensions(next)), EditorView.scrollIntoView(anchor, { y: "start" })],
       }),
     );
+  });
+
+  // Follows the settings, the language list when it arrives, and `spelling.recheck()`.
+  let spellRevision = untrack(() => spelling.revision);
+  $effect(() => {
+    if (spelling.revision === spellRevision || !view) return;
+    spellRevision = spelling.revision;
+    untrack(() => view!.dispatch({ effects: spellConfig.reconfigure(spellExtensions()) }));
   });
 
   /** Replaces the document with `next` as one undoable change covering only what differs. */
