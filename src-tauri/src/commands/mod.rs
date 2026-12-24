@@ -126,6 +126,7 @@ impl CommandError {
                 D::InvalidVaultIcon => "invalidVaultIcon",
                 D::NotEnoughDiskSpace { .. } => "notEnoughDiskSpace",
                 D::DiskSpace(_) => "diskSpace",
+                D::RebuildDiskSpace { .. } => "rebuildDiskSpace",
                 D::UpgradeDiskFull => "upgradeDiskFull",
                 D::UnsupportedImage => "unsupportedImage",
                 D::ImageTooLarge => "imageTooLarge",
@@ -251,6 +252,7 @@ mod tests {
             D::ImageNotFound => 25,
             D::ImageFile(_) => 26,
             D::Sql(_) => 27,
+            D::RebuildDiskSpace { .. } => 28,
         }
     }
 
@@ -286,6 +288,7 @@ mod tests {
             (D::ImageNotFound, "imageNotFound"),
             (D::ImageFile(io()), "imageFile"),
             (D::Sql(rusqlite::Error::InvalidQuery), "database"),
+            (D::RebuildDiskSpace { needed: 2, available: 1 }, "rebuildDiskSpace"),
         ]
     }
 

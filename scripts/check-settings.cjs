@@ -1,5 +1,5 @@
 // Browser check for the Settings layout: section menu, active section, the model in use,
-// compacting the vault (Storage) and the third-party notices under About.
+// compacting, checking and repairing the vault (Storage) and the third-party notices under About.
 // Needs `npm run dev` (Vite on :1420, or HUSH_DEV_URL) and Playwright: `node scripts/check-settings.cjs [screenshot dir]`.
 // Mounts Settings alone through src/lib/checks/settings-harness.svelte.ts with mocked commands,
 // and exits 1 when a check fails.
@@ -45,6 +45,17 @@ function mocks() {
       compacted = true;
       done({ beforeBytes: 15.2e9, afterBytes: 6.3e9, millis: 252_000 });
     })),
+    // Held the same way. The check finds a damaged search index (#333) until it is rebuilt.
+    check_vault: () => new Promise((done) => (window.__finishTask = () => done({
+      verdict: window.__rebuilt ? "healthy" : "searchIndex", stopped: false, skipped: [], notesRead: 812345, notesTotal: 812345,
+      pages: [], notes: [], structure: [], millis: 1_325_000,
+      searchIndex: window.__rebuilt ? [] : ["malformed inverted index for FTS5 table main.notes_fts"],
+    }))),
+    rebuild_search_index: () => new Promise((done) => (window.__finishTask = (stopped) => {
+      window.__rebuilt = !stopped;
+      done(stopped ? null : { notes: 812345, millis: 1_500_000 });
+    })),
+    stop_vault_task: async () => window.__finishTask(true),
   };
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, args) => (cmd.startsWith("plugin:event|") ? 1 : cmd in calls ? calls[cmd](args) : cmd in replies ? structuredClone(replies[cmd]) : null),
@@ -115,9 +126,44 @@ async function main() {
     check(`${tag}: trash hint shown`, /Empty the trash first/.test(await storage.textContent()));
     check(`${tag}: Compact now enabled`, await button.isEnabled());
     if (SHOTS) await storage.screenshot({ path: `${SHOTS}/storage-${scheme}-${width}.png` });
+    const repair = storage.locator(".repair");
+    check(`${tag}: check and rebuild offered`, await repair.getByRole("button", { name: "Check vault" }).isEnabled() && await repair.getByRole("button", { name: "Rebuild search index" }).isEnabled());
     if (width === 1000) {
+      const task = page.locator('dialog[aria-labelledby="task-title"]');
+      await repair.getByRole("button", { name: "Check vault" }).click();
+      await task.waitFor({ state: "visible" });
+      check(`${tag}: check dialog is modal`, await task.evaluate((d) => d.open && d.matches(":modal")) && /Checking the vault/.test(await task.textContent()));
+      await page.keyboard.press("Escape");
+      check(`${tag}: Escape doesn't close the check`, await task.isVisible());
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/checking-${scheme}-${width}.png` });
+      await page.evaluate(() => window.__finishTask());
+      await task.waitFor({ state: "hidden" });
+      await repair.getByText(/The search index is damaged\. Nothing else is damaged\./).waitFor();
+      check(`${tag}: damaged index reported with the notes read`, /812,345 of 812,345 notes were read/.test(await repair.textContent()) && /malformed inverted index/.test(await repair.textContent()));
+      check(`${tag}: four parts listed`, (await repair.locator(".parts > div").count()) === 4 && /Checked in 22:05/.test(await repair.textContent()));
+      if (SHOTS) await repair.screenshot({ path: `${SHOTS}/check-damaged-${scheme}-${width}.png` });
+      await repair.getByRole("button", { name: "Rebuild search index" }).click();
+      await task.waitFor({ state: "visible" });
+      check(`${tag}: rebuild dialog names the rebuild`, /Rebuilding the search index/.test(await task.textContent()));
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/rebuilding-${scheme}-${width}.png` });
+      await task.getByRole("button", { name: "Stop" }).click();
+      await task.waitFor({ state: "hidden" });
+      await repair.getByText("Rebuilding was stopped. The search index is as it was.").waitFor();
+      check(`${tag}: a stopped rebuild keeps the check result`, /The search index is damaged/.test(await repair.textContent()));
+      await repair.getByRole("button", { name: "Rebuild search index" }).click();
+      await task.waitFor({ state: "visible" });
+      await page.evaluate(() => window.__finishTask(false));
+      await task.waitFor({ state: "hidden" });
+      await repair.getByText("Search index rebuilt from 812,345 notes in 25:00.").waitFor();
+      check(`${tag}: a rebuild drops the old check result`, !/The search index is damaged/.test(await repair.textContent()));
+      await repair.getByRole("button", { name: "Check vault" }).click();
+      await task.waitFor({ state: "visible" });
+      await page.evaluate(() => window.__finishTask());
+      await repair.getByText(/No damage found\./).waitFor();
+      check(`${tag}: healthy after the rebuild`, (await repair.locator(".parts .error").count()) === 0);
+      if (SHOTS) await repair.screenshot({ path: `${SHOTS}/check-healthy-${scheme}-${width}.png` });
       await button.click();
-      const dialog = page.locator("dialog.compacting");
+      const dialog = page.locator('dialog[aria-labelledby="compacting-title"]');
       await dialog.waitFor({ state: "visible" });
       await page.waitForTimeout(2200);
       check(`${tag}: busy dialog is modal`, await dialog.evaluate((d) => d.open && d.matches(":modal")));
