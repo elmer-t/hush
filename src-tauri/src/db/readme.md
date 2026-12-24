@@ -25,6 +25,7 @@ Notes are Markdown. Ctrl+E switches between Source and Live, to see how this not
 - `==text==` is ==highlighted==. `H~2~O` is H~2~O and `x^2^` is x^2^.
 - `- [ ]` starts a task, as in the list above. Tick it in Live.
 - A quote that starts with `[!note]`, `[!tip]` or `[!warning]` is a callout, like the one at the top.
+- Paste a screenshot, drop an image file on the note, or use *Insert image* in the toolbar. The picture is stored in the vault and written as `![[name.png]]`. JPEG, PNG, GIF and WebP, at most 25 MB each.
 - Code in a fence that names its language is coloured:
 
 ```python

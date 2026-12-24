@@ -51,10 +51,11 @@ function mockBackend() {
       window.__asked.push({ cmd, name: args?.name ?? args?.path ?? decodeURIComponent(headers.get("x-image-name") ?? "") });
       if (window.__locked) throw { kind: "locked", message: "the vault is locked" };
       if (cmd === "store_image") {
-        // The same bytes are stored once: the mock knows bytes by their length.
-        const same = Object.keys(window.__vault).find((n) => window.__vault[n].bytes === args.byteLength);
+        // The same bytes are stored once: the mock knows a pasted PNG by its width (in its header).
+        const width = new DataView(args.buffer, args.byteOffset).getUint32(16);
+        const same = Object.keys(window.__vault).find((n) => window.__vault[n].pasted === width);
         if (same) return { name: same };
-        return store(decodeURIComponent(headers.get("x-image-name")), { width: 120, height: 80, bytes: args.byteLength });
+        return store(decodeURIComponent(headers.get("x-image-name")), { width: 120, height: 80, pasted: width });
       }
       if (cmd === "store_image_file") return store(args.path.split(/[\\/]/).pop(), { width: 120, height: 80 });
       const name = find(args.name);
@@ -169,11 +170,136 @@ async function manyAndTall(browser, scheme) {
   await tall.ctx.close();
 }
 
+/** Pastes or drops `files` ({ name, type, bytes }) on the Live editor, with `text` beside them. */
+const give = (page, kind, files, text = "", at = null) =>
+  page.evaluate(
+    async ([kind, files, text, at]) => {
+      const data = new DataTransfer();
+      for (const f of files) {
+        // A real PNG for an image, `size` pixels wide: the width tells the mock which image it is.
+        const bytes = f.type === "image/png" ? await window.__png(f.size, 10) : new ArrayBuffer(f.size);
+        const file = new File([bytes], f.name, { type: f.type });
+        if (f.huge) Object.defineProperty(file, "size", { value: 26 * 1024 * 1024 });
+        data.items.add(file);
+      }
+      if (text) data.setData("text/plain", text);
+      const content = document.querySelector("#live .cm-content");
+      if (kind === "paste") return content.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      const line = [...document.querySelectorAll("#live .cm-line")].find((l) => l.textContent.includes(at));
+      const box = line.getBoundingClientRect();
+      const where = { clientX: box.left + 2, clientY: box.top + box.height / 2, dataTransfer: data, bubbles: true, cancelable: true };
+      line.dispatchEvent(new DragEvent("dragover", where));
+      return line.dispatchEvent(new DragEvent("drop", where));
+    },
+    [kind, files, text, at],
+  );
+
+const png = (name, size) => ({ name, type: "image/png", size });
+const doc = (page) => page.evaluate(() => window.h.doc());
+const messages = (page) => page.evaluate(() => window.h.errors().filter(Boolean));
+const settle = (page) => page.waitForTimeout(400);
+
+async function inserted(browser, scheme) {
+  const { ctx, page, errors } = await mounted(browser, scheme, "First line\n\nSecond line\n\nend");
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await page.locator("#live .cm-line", { hasText: "Second line" }).click();
+  await page.keyboard.press("End");
+
+  // A screenshot: the browser calls the clipboard's bitmap image.png.
+  await give(page, "paste", [png("image.png", 11)]);
+  await settle(page);
+  let text = await doc(page);
+  const pasted = /Second line!\[\[(Pasted image \d{14}\.png)\]\]/.exec(text)?.[1];
+  check(`${scheme}: pasting a screenshot inserts one embed, named like Obsidian`, Boolean(pasted) && (text.match(/!\[\[/g) ?? []).length === 1, text);
+  await page.locator("#live .cm-line", { hasText: "First line" }).click();
+  await page.waitForFunction(() => document.querySelector("#live img[data-image-embed]")?.naturalWidth > 0, null, { timeout: 5000 }).catch(() => {});
+  check(`${scheme}: and the image shows in Live`, (await drawn(page)).map((i) => `${i.name}:${i.data}`).join() === `${pasted}:true`, JSON.stringify(await drawn(page)));
+
+  // The same image again: two embeds, one name.
+  await page.keyboard.press("End");
+  await give(page, "paste", [png("image.png", 11)]);
+  await settle(page);
+  text = await doc(page);
+  check(`${scheme}: pasting the same image twice gives two embeds with the same name`, text.split(`![[${pasted}]]`).length === 3, text);
+
+  // Undo and redo, in one step each.
+  await page.keyboard.press(`${mod}+z`);
+  await settle(page);
+  check(`${scheme}: undo removes the embed`, (await doc(page)).split(`![[${pasted}]]`).length === 2, await doc(page));
+  await page.keyboard.press(`${mod}+y`);
+  await settle(page);
+  check(`${scheme}: redo brings it back`, (await doc(page)).split(`![[${pasted}]]`).length === 3, await doc(page));
+
+  // Text beside the image: the text is pasted, as before.
+  const before = (await asked(page, "store_image")).length;
+  await give(page, "paste", [png("image.png", 12)], "a cell");
+  await settle(page);
+  check(`${scheme}: a paste with text and an image pastes the text only`, (await doc(page)).includes("a cell") && (await asked(page, "store_image")).length === before, await doc(page));
+
+  // A drop of three files, one of them a PDF, on the last line.
+  await give(page, "drop", [png("one.png", 13), { name: "report.pdf", type: "application/pdf", size: 5 }, png("two.png", 14)], "", "end");
+  await settle(page);
+  text = await doc(page);
+  check(`${scheme}: dropping three files, one a PDF, inserts the two images on lines of their own`, text.includes("![[one.png]]\n![[two.png]]\nend"), text);
+  check(`${scheme}: and names the PDF in a message`, (await messages(page)).at(-1) === "Not inserted: report.pdf (not a JPEG, PNG, GIF or WebP image).", JSON.stringify(await messages(page)));
+  await page.keyboard.press(`${mod}+z`);
+  await settle(page);
+  check(`${scheme}: one undo step for the whole drop`, !(await doc(page)).includes("one.png") && !(await doc(page)).includes("two.png"), await doc(page));
+
+  // A different image under a taken name.
+  await give(page, "drop", [png("a.png", 15)], "", "end");
+  await settle(page);
+  check(`${scheme}: a different image with a taken name is inserted with a number`, (await doc(page)).includes("![[a 2.png]]end"), await doc(page));
+
+  // Over the cap: refused without being read or sent.
+  const sent = (await asked(page, "store_image")).length;
+  const length = (await doc(page)).length;
+  await give(page, "drop", [{ ...png("huge.png", 16), huge: true }], "", "end");
+  await settle(page);
+  check(`${scheme}: an image over the cap gives a message and inserts nothing`, (await messages(page)).at(-1) === "Not inserted: huge.png (larger than 25 MB)." && (await doc(page)).length === length && (await asked(page, "store_image")).length === sent, JSON.stringify(await messages(page)));
+
+  // "Insert image…": the paths the file dialog gave, in one undo step.
+  await page.locator("#live .cm-line", { hasText: "First line" }).click();
+  await page.keyboard.press("End");
+  await page.evaluate(() => window.h.live.insertImageFiles(["C:\\Pictures\\boat.png", "/home/me/harbour.png"]));
+  await settle(page);
+  check(`${scheme}: chosen files are inserted by their file names`, (await doc(page)).includes("\n![[boat.png]]\n![[harbour.png]]\n"), await doc(page));
+  await page.keyboard.press(`${mod}+z`);
+  await settle(page);
+  check(`${scheme}: in one undo step`, !(await doc(page)).includes("boat.png") && !(await doc(page)).includes("harbour.png"), await doc(page));
+
+  // Typing while the image is stored: the embed goes where the paste started.
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+      if (cmd === "store_image") await new Promise((done) => setTimeout(done, 600));
+      return invoke(cmd, ...rest);
+    };
+  });
+  await give(page, "paste", [png("slow.png", 17)]);
+  await page.keyboard.type(" typed");
+  await page.waitForTimeout(1000);
+  check(`${scheme}: text typed while an image is stored stays after the embed`, (await doc(page)).includes("![[slow.png]] typed\n"), await doc(page));
+
+  // A locked vault stores nothing.
+  await page.evaluate(() => (window.__locked = true));
+  const locked = (await doc(page)).length;
+  await give(page, "paste", [png("image.png", 18)]);
+  await page.waitForTimeout(1000);
+  check(`${scheme}: with the vault locked nothing is inserted, and the message says so`, (await doc(page)).length === locked && /locked/.test((await messages(page)).at(-1) ?? ""), JSON.stringify(await messages(page)));
+
+  check(`${scheme}: Source shows no images`, (await page.locator("#source img").count()) === 0);
+  check(`${scheme}: no errors`, errors.length === 0, errors.join("; "));
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/images-inserted-${scheme}.png` });
+  await ctx.close();
+}
+
 async function main() {
   const browser = await chromium.launch();
   for (const scheme of ["light", "dark"]) {
     await shown(browser, scheme);
     await manyAndTall(browser, scheme);
+    await inserted(browser, scheme);
   }
   await browser.close();
   if (failed) {

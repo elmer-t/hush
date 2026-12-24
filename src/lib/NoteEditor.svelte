@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
   import { api, errorMessage, type NoteMeta, type NoteSummary, type OpenedNote } from "$lib/api";
   import { confirmTrash } from "$lib/confirmTrash";
   import FindBar from "$lib/FindBar.svelte";
   import { findPattern, formatCount, type FindSpec } from "$lib/find";
   import Icon from "$lib/Icon.svelte";
   import type { EditorMode } from "$lib/layout";
+  import { IMAGE_EXTENSIONS } from "$lib/imageInsert";
   import { normalizeFolder } from "$lib/markdown";
   import MarkdownEditor from "$lib/MarkdownEditor.svelte";
   import { notePositions, samePosition, startPosition, type NotePosition } from "$lib/notePositions";
@@ -95,6 +96,8 @@
   const readingKey = mac ? "⇧⌘F" : "Ctrl+Shift+F";
   let status = $state<"saved" | "pending" | "saving" | "failed">("saved");
   let error = $state("");
+  // Images that were not inserted (#325). Apart from `error`, which a saved note clears.
+  let imageError = $state("");
   let editor = $state<ReturnType<typeof MarkdownEditor>>();
   let titleInput = $state<HTMLInputElement>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,6 +124,16 @@
     untrack(() => editor?.setFind(spec));
     if (!spec) untrack(() => (findResult = { current: -1, total: 0 }));
   });
+
+  /** "Insert image…": the system file dialog, then the chosen files into the vault and the note (#325). */
+  async function insertImage() {
+    try {
+      const paths = await open({ multiple: true, filters: [{ name: "Images", extensions: [...IMAGE_EXTENSIONS] }] });
+      if (paths?.length) editor?.insertImageFiles(paths);
+    } catch (e) {
+      imageError = errorMessage(e);
+    }
+  }
 
   /** Opens the find bar, prefilled with the selected text; `replace` opens the replace row too. */
   export async function openFind(replace = false) {
@@ -185,6 +198,8 @@
   });
 
   function onchange(doc: string) {
+    // What was said about an image stays until the next edit; an insertion reports after its own.
+    imageError = "";
     body = doc;
     if (body === savedBody) return;
     status = "pending";
@@ -347,6 +362,9 @@
           Live
         </button>
       </div>
+      <button class="ghost icon" aria-label="Insert image" title="Insert image…" onclick={insertImage}>
+        <Icon name="image" />
+      </button>
       {#if ontogglereading}
         <button
           class="ghost icon"
@@ -405,6 +423,7 @@
   {/if}
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if imageError}<p class="error" role="alert">{imageError}</p>{/if}
 
   <div class="editor">
     <MarkdownEditor
@@ -416,6 +435,7 @@
       {onposition}
       onfindresult={editorFindResult}
       {onwikilink}
+      onimageerror={(message) => (imageError = message)}
     />
   </div>
 </section>
