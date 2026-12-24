@@ -3,7 +3,10 @@ import { StateField, type EditorState, type Extension, type Range } from "@codem
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { findBlocks, shownBlocks, tableCellPos, toggleTask, type LiveBlock } from "$lib/liveBlocks";
 import type { LiveWidget } from "$lib/liveDecorations";
-import { renderMarkdown } from "$lib/markdown";
+import { IMAGE_EMBED_ATTR, renderMarkdown } from "$lib/markdown";
+import { parseImageEmbed } from "$lib/imageEmbed";
+import type { ImageInfo } from "$lib/noteImages";
+import { vaultImages } from "$lib/vaultImages";
 
 /**
  * The CodeMirror side of the Live editor's block elements (#135): widgets, the state field
@@ -109,6 +112,70 @@ function rendered(source: string): HTMLTemplateElement {
   return template;
 }
 
+/**
+ * The size to draw an image of `info` at: its own, or smaller when it is higher than the
+ * editor's visible area. The width is further capped to the text width by the theme
+ * (`max-width: 100%`), which keeps the proportions because the height is `auto`.
+ */
+export function shownSize(info: ImageInfo, maxHeight: number): { width: number; height: number } | null {
+  if (!info.width || !info.height) return null;
+  const scale = maxHeight > 0 ? Math.min(1, maxHeight / info.height) : 1;
+  return { width: Math.max(1, Math.round(info.width * scale)), height: Math.max(1, Math.round(info.height * scale)) };
+}
+
+/** Makes room for the image before its bytes are there: `height: auto` follows these two. */
+function reserve(img: HTMLImageElement, info: ImageInfo, view: EditorView) {
+  const size = shownSize(info, view.scrollDOM.clientHeight);
+  if (!size) return;
+  img.width = size.width;
+  img.height = size.height;
+}
+
+/** In place of an image that is not in the vault: its name, never a broken-image icon. */
+function missingImage(name: string): HTMLElement {
+  const span = document.createElement("span");
+  span.className = "cm-live-image-missing";
+  span.textContent = `${name} (image not found)`;
+  return span;
+}
+
+/**
+ * Gives every stored image in `dom` (an `<img>` that names one, from `renderMarkdown`) its
+ * picture. One the cache holds is shown at once; another gets an empty box of its size while
+ * the vault is asked. The answer is written to this widget's own element, so one that comes
+ * after the widget is gone (the note was switched) changes nothing on screen.
+ */
+function showStoredImages(dom: HTMLElement, view: EditorView) {
+  for (const img of dom.querySelectorAll<HTMLImageElement>(`img[${IMAGE_EMBED_ATTR}]`)) {
+    const name = img.getAttribute(IMAGE_EMBED_ATTR)!;
+    const show = (info: ImageInfo, url: string) => {
+      reserve(img, info, view);
+      img.addEventListener("load", () => vaultImages.setDrawnHeight(name, img.offsetHeight), { once: true });
+      img.src = url;
+      img.classList.remove("cm-live-image-loading");
+    };
+    const known = vaultImages.known(name);
+    if (known === "missing") {
+      img.replaceWith(missingImage(name));
+    } else if (known) {
+      show(known.info, known.url);
+    } else {
+      img.classList.add("cm-live-image-loading");
+      const remeasure = () => dom.isConnected && view.requestMeasure();
+      void vaultImages
+        .load(name, (info) => {
+          reserve(img, info, view);
+          remeasure();
+        })
+        .then((image) => {
+          if (image) show(image.info, image.url);
+          else img.replaceWith(missingImage(name));
+          remeasure();
+        });
+    }
+  }
+}
+
 /** A table or image, rendered from its source. Clicking it puts the cursor in that source. */
 class BlockWidget extends WidgetType {
   constructor(
@@ -118,12 +185,19 @@ class BlockWidget extends WidgetType {
   ) {
     super();
   }
+  /** When it was made, in images stored: one made before the last may say "not found" wrongly. */
+  readonly epoch = vaultImages.epoch;
   eq(other: BlockWidget) {
-    return other.kind === this.kind && other.source === this.source && other.block === this.block;
+    return other.kind === this.kind && other.source === this.source && other.block === this.block && other.epoch === this.epoch;
   }
-  /** A guess for a table not yet drawn (header and rows at about 37px each). */
+  /**
+   * A guess for a block not yet drawn: a table's header and rows at about 37px each, and a
+   * stored image at the height it was last drawn at.
+   */
   get estimatedHeight() {
-    return this.kind === "table" ? this.source.split("\n").length * 37 : -1;
+    if (this.kind === "table") return this.source.split("\n").length * 37;
+    const embed = this.block ? parseImageEmbed(this.source.trimStart(), 0) : null;
+    return (embed && vaultImages.drawnHeight(embed.name)) ?? -1;
   }
   toDOM(view: EditorView) {
     const dom: HTMLElement = document.createElement(this.block ? "div" : "span");
@@ -141,6 +215,7 @@ class BlockWidget extends WidgetType {
       // Loaded images change the height: have CodeMirror measure again, keeping the scroll.
       for (const img of dom.querySelectorAll("img")) img.addEventListener("load", () => view.requestMeasure());
     }
+    showStoredImages(dom, view);
     dom.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || onLink(e)) return;
       e.preventDefault();
@@ -270,6 +345,20 @@ const theme = EditorView.theme({
   ".cm-live-image-block": { padding: "0 24px", cursor: "text" },
   ".cm-live-image-block img": { display: "block" },
   ".cm-live-image img": { verticalAlign: "bottom" },
+  // A stored image (#324). Its width and height attributes make room before the bytes
+  // arrive; `height: auto` keeps the proportions when the text width is the limit.
+  [`.cm-live-table img[${IMAGE_EMBED_ATTR}], .cm-live-image img[${IMAGE_EMBED_ATTR}], .cm-live-image-block img[${IMAGE_EMBED_ATTR}]`]: { height: "auto" },
+  ".cm-live-image-loading": { background: "var(--code)", borderRadius: "var(--radius-sm)" },
+  ".cm-live-image-missing": {
+    display: "inline-block",
+    padding: "2px 8px",
+    color: "var(--text-2)",
+    background: "var(--code)",
+    border: "1px dashed var(--border-strong)",
+    borderRadius: "var(--radius-sm)",
+    fontFamily: "var(--sans)",
+    fontSize: "0.9em",
+  },
 });
 
 /** Tables and images as widgets, and the block styles. */

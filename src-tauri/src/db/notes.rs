@@ -576,6 +576,7 @@ pub(super) fn derive(conn: &Connection, id: i64, body: &str) -> Result<()> {
     for link in &p.links {
         insert_link.execute(params![id, link.path, link.title])?;
     }
+    super::images::set_note_images(conn, id, &p.images)?;
     Ok(())
 }
 

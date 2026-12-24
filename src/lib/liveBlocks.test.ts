@@ -289,8 +289,19 @@ describe("tables and images", () => {
     expect(blocks("x ![a](a.png)^ y")).toEqual([]);
   });
 
-  it("leaves reference images, embeds and images in code as text", () => {
-    expect(blocks("![a][ref] ![[embed.png]] `![c](c.png)`\n\n    ![d](d.png)\n^")).toEqual([]);
+  it("leaves reference images, embeds of notes and images in code as text", () => {
+    expect(blocks("![a][ref] ![[Note]] ![[file.pdf]] `![c](c.png)` `![[c.png]]`\n\n    ![d](d.png)\n\n    ![[d.png]]\n^")).toEqual([]);
+    expect(blocks("```\n![[fenced.png]]\n```\n^")).toEqual([]);
+    expect(blocks("---\ncover: ![[front.png]]\n---\n^")).toEqual([]);
+  });
+
+  it("renders an embed of a stored image like an image (#324)", () => {
+    expect(blocks("![[Pasted image 20261210125831.png]]\n\ntext ![[dir/b.JPG|300]] more\n^")).toEqual([
+      { kind: "image", block: true, from: 0, to: 36, text: "![[Pasted image 20261210125831.png]]" },
+      { kind: "image", block: false, from: 43, to: 61, text: "![[dir/b.JPG|300]]" },
+    ]);
+    expect(blocks("![[a.png]]^")).toEqual([]);
+    expect(blocks("x ![[a.png]] ^y")).toHaveLength(1);
   });
 
   it("finds a table's cell in the source", () => {

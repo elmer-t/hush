@@ -7,6 +7,7 @@ pub mod discover;
 pub mod embed;
 pub mod free_space;
 pub mod graph;
+pub mod image;
 pub mod import;
 pub mod locale;
 pub mod markdown;
@@ -171,6 +172,10 @@ pub fn run() {
             commands::vault::vault_space,
             commands::vault::compact_vault,
             commands::vault::exit_app,
+            commands::images::store_image,
+            commands::images::store_image_file,
+            commands::images::image_info,
+            commands::images::read_image,
             commands::notes::folders,
             commands::notes::folder_sizes,
             commands::notes::folder_notes,

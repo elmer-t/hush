@@ -10,6 +10,7 @@ pub mod about;
 pub mod activity;
 pub mod discover;
 pub mod embeddings;
+pub mod images;
 pub mod import;
 pub mod layout;
 pub mod links;
@@ -126,6 +127,10 @@ impl CommandError {
                 D::NotEnoughDiskSpace { .. } => "notEnoughDiskSpace",
                 D::DiskSpace(_) => "diskSpace",
                 D::UpgradeDiskFull => "upgradeDiskFull",
+                D::UnsupportedImage => "unsupportedImage",
+                D::ImageTooLarge => "imageTooLarge",
+                D::ImageNotFound => "imageNotFound",
+                D::ImageFile(_) => "imageFile",
                 D::Sql(_) => "database",
             },
             Self::Config(_) => "config",
@@ -241,7 +246,11 @@ mod tests {
             D::NotEnoughDiskSpace { .. } => 20,
             D::DiskSpace(_) => 21,
             D::UpgradeDiskFull => 22,
-            D::Sql(_) => 23,
+            D::UnsupportedImage => 23,
+            D::ImageTooLarge => 24,
+            D::ImageNotFound => 25,
+            D::ImageFile(_) => 26,
+            D::Sql(_) => 27,
         }
     }
 
@@ -272,6 +281,10 @@ mod tests {
             (D::NotEnoughDiskSpace { needed: 2, available: 1 }, "notEnoughDiskSpace"),
             (D::DiskSpace(io()), "diskSpace"),
             (D::UpgradeDiskFull, "upgradeDiskFull"),
+            (D::UnsupportedImage, "unsupportedImage"),
+            (D::ImageTooLarge, "imageTooLarge"),
+            (D::ImageNotFound, "imageNotFound"),
+            (D::ImageFile(io()), "imageFile"),
             (D::Sql(rusqlite::Error::InvalidQuery), "database"),
         ]
     }

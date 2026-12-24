@@ -12,6 +12,8 @@ use regex::Regex;
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
+use crate::image;
+
 static TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s(,;])#([\p{L}\p{N}_\-/]+)").unwrap());
 static WIKILINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(!?)\[\[([^\[\]\n]+)\]\]").unwrap());
@@ -60,6 +62,10 @@ pub struct Parsed {
     /// Every other frontmatter key, lowercased; list values become one pair per item.
     pub attributes: Vec<(String, String)>,
     pub links: Vec<WikiLink>,
+    /// The images the note names in an embed (`![[a.png]]`), as [`image::name_key`] writes
+    /// their names, each once: anywhere in the body, code and frontmatter included.
+    /// Whether an image of that name exists is not known here.
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,9 +109,27 @@ pub fn parse(body: &str) -> Parsed {
         }
     }
 
+    // Images are read before code is set apart, on purpose: what this list names is kept
+    // (#323), and the Live editor decides for itself what is code. Where the two disagree
+    // (a fence this parser closes and the editor does not) an image the note still shows
+    // would be removed. An embed in code or in the frontmatter keeps an image it does not
+    // show, which costs nothing.
+    let mut seen_images = HashSet::new();
+    for caps in WIKILINK.captures_iter(body) {
+        if caps[1].is_empty() {
+            continue;
+        }
+        if let Some(name) = image::embed_name(&caps[2]) {
+            let key = image::name_key(name);
+            if seen_images.insert(key.clone()) {
+                parsed.images.push(key);
+            }
+        }
+    }
+
     for caps in WIKILINK.captures_iter(content) {
         let whole = caps.get(0).unwrap();
-        // Embeds (`![[...]]`) are out of scope with attachments.
+        // An embed (`![[...]]`) is never a link: an image (above) or text.
         if in_ranges(&code, content_start + whole.start()) || !caps[1].is_empty() {
             continue;
         }

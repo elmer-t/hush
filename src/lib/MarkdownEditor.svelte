@@ -37,6 +37,9 @@
   import { spelling } from "$lib/spelling.svelte";
   import { errorMessage } from "$lib/api";
   import { clampPosition, type NotePosition } from "$lib/notePositions";
+  import { api } from "$lib/api";
+  import { imageInsertion, insertImages, type ImageInsertion } from "$lib/imageInsert";
+  import { vaultImages } from "$lib/vaultImages";
 
   type Props = {
     doc: string;
@@ -51,8 +54,10 @@
     onfindresult?: (current: number, total: number) => void;
     /** A `[[wikilink]]` in the Live view was clicked at viewport position `x`, `y`. */
     onwikilink?: (target: string, x: number, y: number) => void;
+    /** An image could not be inserted (#325): what to tell the user. */
+    onimageerror?: (message: string) => void;
   };
-  let { doc, mode = "source", onchange, position = null, onposition, onfindresult, onwikilink }: Props = $props();
+  let { doc, mode = "source", onchange, position = null, onposition, onfindresult, onwikilink, onimageerror }: Props = $props();
 
   // Links in Live open on a click, and show where they go in the link bar (#137).
   let linkBar: ReturnType<typeof LinkBar>;
@@ -62,6 +67,13 @@
     shown: () => linkBar?.shown() ?? null,
     reset: () => linkBar?.reset(),
   });
+
+  // Pasted, dropped and chosen images go into the vault and are embedded (#325).
+  const images: ImageInsertion = {
+    store: api.storeImage,
+    stored: (name) => vaultImages.stored(name),
+    report: (message) => onimageerror?.(message),
+  };
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
@@ -209,6 +221,7 @@
           drawSelection(),
           highlightSelectionMatches(),
           EditorView.lineWrapping,
+          imageInsertion(images),
           modeConfig.of(modeExtensions(shownMode)),
           editorTheme,
           spellConfig.of(untrack(spellExtensions)),
@@ -285,6 +298,15 @@
 
   export function focus() {
     view?.focus();
+  }
+
+  /** Stores the image files at `paths` (chosen in the file dialog) and embeds them at the cursor. */
+  export function insertImageFiles(paths: readonly string[]) {
+    if (!view || !paths.length) return;
+    const { from, to } = view.state.selection.main;
+    const jobs = paths.map((path) => ({ label: path.split(/[\\/]/).pop() ?? path, store: () => api.storeImageFile(path) }));
+    void insertImages(view, from, to, jobs, [], images);
+    view.focus();
   }
 
   /**
