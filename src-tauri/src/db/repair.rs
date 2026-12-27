@@ -19,8 +19,9 @@ use super::{Error, Result, Upgrade, Vault, run_pragma};
 
 /// Notes read per step of the notes check, between progress reports.
 const READ_BATCH: i64 = 2_000;
-/// Problems kept per part of a check: enough to see what is wrong.
-const MAX_PROBLEMS: usize = 20;
+/// Problems kept per part of a check: enough to see what is wrong. `integrity_check`
+/// itself stops at 100.
+const MAX_PROBLEMS: usize = 100;
 
 /// The parts of a vault check, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -231,7 +232,9 @@ impl Vault {
             .prepare("SELECT rootpage FROM sqlite_master WHERE tbl_name LIKE 'notes!_fts!_%' ESCAPE '!' AND rootpage > 0")
             .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
             .unwrap_or_default();
-        for line in lines {
+        // What it finds in the trees comes as one row of many lines, under a heading.
+        for line in lines.iter().flat_map(|row| row.lines()).filter(|line| !line.starts_with("***")) {
+            let line = line.to_string();
             let index = line.contains("notes_fts") || tree_root(&line).is_some_and(|root| roots.contains(&root));
             keep(if index { &mut check.search_index } else { &mut check.structure }, line);
         }
@@ -558,6 +561,42 @@ mod tests {
         let result = check(&v);
         println!("check after: {:?} in {} ms", result.verdict, result.millis);
         assert_eq!(result.verdict, CheckVerdict::Healthy);
+    }
+
+    /// Pages of an earlier state of the vault among pages of a later one, each page
+    /// authentic: what the vault of #333 turned out to hold. The page check passes; the
+    /// tables are damaged, and each finding is a line of its own.
+    #[test]
+    fn pages_of_an_earlier_state_are_found_as_vault_damage() {
+        let (_dir, path, mut v) = filled(8);
+        let rewrite = |v: &mut Vault, round: usize| {
+            let ids: Vec<i64> =
+                v.conn.prepare("SELECT id FROM notes ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+            for id in ids {
+                let words: Vec<String> = (0..1500).map(|w| format!("w{}x{round}", w * 7 % 911)).collect();
+                v.update_body(id, &words.join(" ")).unwrap();
+            }
+        };
+        rewrite(&mut v, 0);
+        run_pragma(&v.conn, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        let earlier = std::fs::read(&path).unwrap();
+        for round in 1..4 {
+            rewrite(&mut v, round);
+        }
+        let page = v.page_size().unwrap() as usize;
+        v.close().unwrap();
+        let mut mixed = std::fs::read(&path).unwrap();
+        for at in (page..earlier.len().min(mixed.len())).step_by(3 * page) {
+            mixed[at..at + page].copy_from_slice(&earlier[at..at + page]);
+        }
+        std::fs::write(&path, mixed).unwrap();
+
+        let v = Vault::open(&path, PASS).unwrap();
+        let result = check(&v);
+        assert_eq!(result.verdict, CheckVerdict::Damaged, "{result:?}");
+        assert!(result.pages.is_empty(), "every page is authentic: {result:?}");
+        let lines = result.structure.iter().chain(&result.search_index);
+        assert!(lines.clone().all(|line| !line.contains('\n') && !line.starts_with("***")), "{result:?}");
     }
 
     #[test]
